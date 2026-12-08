@@ -1,4 +1,4 @@
-import { useEffect, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -37,6 +37,8 @@ export function UploadView({
 }: UploadViewProps) {
   const n8nEnabled = Boolean(health?.n8n_enabled);
   const [queued, setQueued] = useState<QueuedFile[]>([]);
+  const queuedRef = useRef<QueuedFile[]>([]);
+  queuedRef.current = queued;
   const [engine, setEngine] = useState<'auto' | 'n8n' | 'gemini'>('gemini');
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -55,11 +57,11 @@ export function UploadView({
 
   useEffect(() => {
     return () => {
-      for (const item of queued) {
+      for (const item of queuedRef.current) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
     };
-  }, [queued]);
+  }, []);
 
   function addFiles(incoming: File[]) {
     if (!incoming.length) return;

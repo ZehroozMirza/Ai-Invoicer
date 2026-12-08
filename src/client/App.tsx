@@ -148,7 +148,28 @@ export function App() {
             configuredUsername: 'owner',
           }
     );
-    showToast('Signed out · Viewing workspace preview');
+    void refreshData();
+    showToast('Signed out · Viewing preview mock data');
+  }
+
+  async function handleLoadSample() {
+    try {
+      const res = await api.loadSampleWorkspace();
+      setInvoices(res.invoices || []);
+      showToast(`Loaded ${res.count} sample invoices into your workspace`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not load sample invoices');
+    }
+  }
+
+  async function handleClearWorkspace() {
+    try {
+      await api.clearWorkspace();
+      setInvoices([]);
+      showToast('Workspace cleared');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not clear workspace');
+    }
   }
 
   useEffect(() => {
@@ -317,12 +338,12 @@ export function App() {
           <div>
             <p className="font-medium text-slate-200 truncate">
               {authStatus?.authenticated
-                ? `Signed in · ${authStatus.username}`
+                ? `Live Workspace · ${authStatus.username}`
                 : 'Preview Mode (Mock Data)'}
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5 truncate">
               {invoices.length} invoices ·{' '}
-              {authStatus?.authenticated ? 'Full access' : 'Read-only preview'}
+              {authStatus?.authenticated ? 'Your live records' : 'Read-only preview'}
             </p>
           </div>
           {!authStatus?.authenticated ? (
@@ -424,9 +445,11 @@ export function App() {
               {view === 'dashboard' && (
                 <DashboardView
                   invoices={invoices}
+                  authenticated={Boolean(authStatus?.authenticated)}
                   n8nEnabled={n8nEnabled}
                   onNavigate={navigate}
                   onOpenInvoice={openInvoice}
+                  onLoadSample={() => void handleLoadSample()}
                 />
               )}
               {view === 'invoices' && (
@@ -437,6 +460,16 @@ export function App() {
                   onNavigate={navigate}
                   onOpenInvoice={openInvoice}
                   onCreated={(created) => setInvoices((prev) => [created, ...prev])}
+                  onUpdated={(updated) =>
+                    setInvoices((prev) =>
+                      prev.map((inv) => (inv.id === updated.id ? updated : inv))
+                    )
+                  }
+                  onDeleted={(id) =>
+                    setInvoices((prev) => prev.filter((inv) => inv.id !== id))
+                  }
+                  onLoadSample={handleLoadSample}
+                  onClearWorkspace={handleClearWorkspace}
                   onToast={showToast}
                 />
               )}
@@ -514,6 +547,9 @@ export function App() {
                   invoices={invoices}
                   authenticated={Boolean(authStatus?.authenticated)}
                   onRequireAuth={() => setAuthModalOpen(true)}
+                  onNavigate={navigate}
+                  onOpenInvoice={openInvoice}
+                  onLoadSample={handleLoadSample}
                   onToast={showToast}
                 />
               )}
@@ -531,7 +567,9 @@ export function App() {
                   onToast={showToast}
                 />
               )}
-              {view === 'reports' && <ReportsView onToast={showToast} />}
+              {view === 'reports' && (
+                <ReportsView invoices={invoices} onToast={showToast} />
+              )}
               {view === 'settings' && (
                 <SettingsView health={health} onToast={showToast} />
               )}
@@ -585,7 +623,10 @@ export function App() {
         open={authModalOpen}
         authStatus={authStatus}
         onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(next) => setAuthStatus(next)}
+        onAuthenticated={(next) => {
+          setAuthStatus(next);
+          void refreshData();
+        }}
         onToast={showToast}
       />
 

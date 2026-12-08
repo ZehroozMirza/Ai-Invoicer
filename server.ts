@@ -38,7 +38,31 @@ const demoMode = process.env.DEMO_MODE
   ? process.env.DEMO_MODE.toLowerCase() === 'true'
   : !process.env.MONGODB_URI;
 
-const workspaceInvoices: InvoiceRecord[] = seedDemoInvoices();
+const LIVE_DATA_DIR = path.resolve(process.cwd(), '.data');
+const LIVE_DATA_FILE = path.join(LIVE_DATA_DIR, 'live-invoices.json');
+
+function loadLiveInvoices(): InvoiceRecord[] {
+  try {
+    if (!fs.existsSync(LIVE_DATA_FILE)) return [];
+    const raw = fs.readFileSync(LIVE_DATA_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as InvoiceRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLiveInvoices(records: InvoiceRecord[]): void {
+  try {
+    fs.mkdirSync(LIVE_DATA_DIR, { recursive: true });
+    fs.writeFileSync(LIVE_DATA_FILE, JSON.stringify(records, null, 2), 'utf8');
+  } catch {
+    // Non-fatal if filesystem is read-only
+  }
+}
+
+const demoInvoices: InvoiceRecord[] = seedDemoInvoices();
+let liveInvoices: InvoiceRecord[] = loadLiveInvoices();
 const fileHashMap = new Map<string, string>();
 const emailSyncHistory: Array<{
   id: string;
@@ -137,13 +161,16 @@ function toInvoiceRecord(
   };
 }
 
-function enrichAuditChecks(record: InvoiceRecord): InvoiceRecord {
+function enrichAuditChecks(
+  record: InvoiceRecord,
+  pool: InvoiceRecord[] = liveInvoices
+): InvoiceRecord {
   const findings = [...(record.audit?.findings || []).filter(Boolean)];
   let status = record.audit?.status || 'verified';
   let potentialLoss = Number(record.audit?.potential_loss || 0);
 
   // Check duplicate invoice_number for the same supplier
-  const duplicate = workspaceInvoices.find(
+  const duplicate = pool.find(
     (inv) =>
       inv.id !== record.id &&
       inv.invoice_number.trim().toLowerCase() === record.invoice_number.trim().toLowerCase() &&
@@ -296,6 +323,14 @@ function requireAuth(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
+function getActiveInvoices(req: Request): { invoices: InvoiceRecord[]; isLive: boolean } {
+  const user = getAuthenticatedUser(req);
+  if (user) {
+    return { invoices: liveInvoices, isLive: true };
+  }
+  return { invoices: demoInvoices, isLive: false };
+}
+
 app.get('/api/auth/status', (req: Request, res: Response) => {
   const user = getAuthenticatedUser(req);
   res.json({
@@ -431,12 +466,35 @@ app.post('/api/n8n/test', async (_req: Request, res: Response) => {
   res.json(result);
 });
 
+app.post('/api/workspace/load-sample', requireAuth, (_req: Request, res: Response) => {
+  const samples = seedDemoInvoices().map((inv) => ({
+    ...inv,
+    synthetic: true,
+  }));
+  const existingIds = new Set(liveInvoices.map((i) => i.id));
+  for (const s of samples) {
+    if (!existingIds.has(s.id)) {
+      liveInvoices.push(s);
+    }
+  }
+  saveLiveInvoices(liveInvoices);
+  res.json({ invoices: liveInvoices, count: liveInvoices.length });
+});
+
+app.post('/api/workspace/clear', requireAuth, (_req: Request, res: Response) => {
+  liveInvoices = [];
+  fileHashMap.clear();
+  saveLiveInvoices(liveInvoices);
+  res.json({ invoices: [], count: 0 });
+});
+
 app.get('/api/invoices', (req: Request, res: Response) => {
+  const { invoices: activeInvoices, isLive } = getActiveInvoices(req);
   const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
   const source = typeof req.query.source === 'string' ? req.query.source.trim() : '';
   const auditStatus = typeof req.query.audit === 'string' ? req.query.audit.trim() : '';
 
-  const filtered = workspaceInvoices.filter((inv) => {
+  const filtered = activeInvoices.filter((inv) => {
     if (search) {
       const hay = `${inv.invoice_number} ${inv.supplier?.name || ''}`.toLowerCase();
       if (!hay.includes(search)) return false;
@@ -446,11 +504,12 @@ app.get('/api/invoices', (req: Request, res: Response) => {
     return true;
   });
 
-  res.json({ invoices: filtered });
+  res.json({ invoices: filtered, is_live: isLive });
 });
 
 app.get('/api/invoices/:id', (req: Request, res: Response) => {
-  const found = workspaceInvoices.find((inv) => inv.id === req.params.id);
+  const { invoices: activeInvoices } = getActiveInvoices(req);
+  const found = activeInvoices.find((inv) => inv.id === req.params.id);
   if (!found) {
     res.status(404).json({ error: 'Invoice not found' });
     return;
@@ -521,62 +580,66 @@ app.post('/api/invoices', requireAuth, (req: Request, res: Response) => {
     : [];
 
   const newId = `inv-${generateId().slice(0, 10)}`;
-  const record = enrichAuditChecks({
-    id: newId,
-    invoice_number: invoiceNumber,
-    invoice_date: invoiceDate,
-    due_date:
-      typeof body.due_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.due_date.trim())
-        ? body.due_date.trim()
-        : undefined,
-    currency,
-    invoice_type: 'purchase',
-    source: 'manual',
-    supplier: {
-      name: supplierName,
-      gstin:
-        typeof body.supplier_gstin === 'string' && body.supplier_gstin.trim()
-          ? body.supplier_gstin.trim()
-          : null,
+  const record = enrichAuditChecks(
+    {
+      id: newId,
+      invoice_number: invoiceNumber,
+      invoice_date: invoiceDate,
+      due_date:
+        typeof body.due_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.due_date.trim())
+          ? body.due_date.trim()
+          : undefined,
+      currency,
+      invoice_type: 'purchase',
+      source: 'manual',
+      supplier: {
+        name: supplierName,
+        gstin:
+          typeof body.supplier_gstin === 'string' && body.supplier_gstin.trim()
+            ? body.supplier_gstin.trim()
+            : null,
+      },
+      buyer: {
+        name:
+          typeof body.buyer_name === 'string' && body.buyer_name.trim()
+            ? body.buyer_name.trim()
+            : null,
+      },
+      items,
+      financials: {
+        subtotal,
+        discount: null,
+        taxable_amount: subtotal,
+        tax_amount: taxAmount,
+        cgst: null,
+        sgst: null,
+        igst: null,
+        grand_total: grandTotal,
+      },
+      payment: { status: paymentStatus },
+      audit: {
+        status: 'verified',
+        findings: [],
+        potential_loss: 0,
+      },
+      missing_fields: [],
+      synthetic: false,
     },
-    buyer: {
-      name:
-        typeof body.buyer_name === 'string' && body.buyer_name.trim()
-          ? body.buyer_name.trim()
-          : null,
-    },
-    items,
-    financials: {
-      subtotal,
-      discount: null,
-      taxable_amount: subtotal,
-      tax_amount: taxAmount,
-      cgst: null,
-      sgst: null,
-      igst: null,
-      grand_total: grandTotal,
-    },
-    payment: { status: paymentStatus },
-    audit: {
-      status: 'verified',
-      findings: [],
-      potential_loss: 0,
-    },
-    missing_fields: [],
-    synthetic: false,
-  });
+    liveInvoices
+  );
 
-  workspaceInvoices.unshift(record);
+  liveInvoices.unshift(record);
+  saveLiveInvoices(liveInvoices);
   res.status(201).json(record);
 });
 
 app.patch('/api/invoices/:id', requireAuth, (req: Request, res: Response) => {
-  const idx = workspaceInvoices.findIndex((inv) => inv.id === req.params.id);
+  const idx = liveInvoices.findIndex((inv) => inv.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: 'Invoice not found' });
     return;
   }
-  const found = workspaceInvoices[idx];
+  const found = liveInvoices[idx];
   const body = (req.body || {}) as Record<string, unknown>;
   const { payment_status, audit_status, finding_note } = body;
 
@@ -686,28 +749,31 @@ app.patch('/api/invoices/:id', requireAuth, (req: Request, res: Response) => {
   }
 
   if (detailsEdited && typeof audit_status !== 'string') {
-    workspaceInvoices[idx] = enrichAuditChecks(found);
+    liveInvoices[idx] = enrichAuditChecks(found, liveInvoices);
   }
+  saveLiveInvoices(liveInvoices);
 
-  res.json(workspaceInvoices[idx]);
+  res.json(liveInvoices[idx]);
 });
 
 app.delete('/api/invoices/:id', requireAuth, (req: Request, res: Response) => {
-  const idx = workspaceInvoices.findIndex((inv) => inv.id === req.params.id);
+  const idx = liveInvoices.findIndex((inv) => inv.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: 'Invoice not found' });
     return;
   }
-  const removed = workspaceInvoices.splice(idx, 1)[0];
+  const removed = liveInvoices.splice(idx, 1)[0];
   for (const [hash, id] of fileHashMap.entries()) {
     if (id === removed.id) {
       fileHashMap.delete(hash);
     }
   }
+  saveLiveInvoices(liveInvoices);
   res.json({ success: true });
 });
 
-app.get('/api/dashboard', (_req: Request, res: Response) => {
+app.get('/api/dashboard', (req: Request, res: Response) => {
+  const { invoices: activeInvoices, isLive } = getActiveInvoices(req);
   const byCurrency = new Map<
     string,
     {
@@ -721,7 +787,7 @@ app.get('/api/dashboard', (_req: Request, res: Response) => {
     }
   >();
 
-  for (const inv of workspaceInvoices) {
+  for (const inv of activeInvoices) {
     const cur = inv.currency || 'INR';
     const entry = byCurrency.get(cur) || {
       currency: cur,
@@ -755,7 +821,8 @@ app.get('/api/dashboard', (_req: Request, res: Response) => {
 
   res.json({
     currencies: Array.from(byCurrency.values()),
-    invoice_count: workspaceInvoices.length,
+    invoice_count: activeInvoices.length,
+    is_live: isLive,
   });
 });
 
@@ -793,7 +860,7 @@ async function handleInvoiceUpload(req: Request, res: Response): Promise<void> {
       const digest = crypto.createHash('sha256').update(file.buffer).digest('hex');
 
       const existingId = fileHashMap.get(digest);
-      if (existingId && workspaceInvoices.some((inv) => inv.id === existingId)) {
+      if (existingId && liveInvoices.some((inv) => inv.id === existingId)) {
         result.status = 'existing';
         result.invoice_id = existingId;
         result.message = 'Identical document already imported in workspace';
@@ -877,10 +944,12 @@ async function handleInvoiceUpload(req: Request, res: Response): Promise<void> {
           newId,
           analysis,
           uploadedFiles.length > 1 ? 'bulk' : 'manual'
-        )
+        ),
+        liveInvoices
       );
-      workspaceInvoices.unshift(record);
+      liveInvoices.unshift(record);
       fileHashMap.set(digest, newId);
+      saveLiveInvoices(liveInvoices);
 
       result.status = 'saved';
       result.engine = engineUsed;
@@ -917,7 +986,7 @@ app.get('/api/email-history', (_req: Request, res: Response) => {
   res.json({ history: emailSyncHistory });
 });
 
-app.post('/api/invoices/sync-email', async (req: Request, res: Response) => {
+app.post('/api/invoices/sync-email', requireAuth, async (req: Request, res: Response) => {
   if (!n8nEnabled) {
     res.status(400).json({
       error: 'Email automation via n8n is currently turned off.',
@@ -967,14 +1036,15 @@ app.post('/api/invoices/sync-email', async (req: Request, res: Response) => {
         const normalized = normalizeEnvelope(candidate, requestId);
         const analysis = validateEnvelope(normalized, requestId);
         const newId = `gmail-${generateId().slice(0, 8)}`;
-        workspaceInvoices.unshift(
-          enrichAuditChecks(toInvoiceRecord(newId, analysis, 'gmail'))
+        liveInvoices.unshift(
+          enrichAuditChecks(toInvoiceRecord(newId, analysis, 'gmail'), liveInvoices)
         );
         imported++;
       } catch {
         // Skip invalid individual email attachment
       }
     }
+    if (imported > 0) saveLiveInvoices(liveInvoices);
 
     const entry = {
       id: requestId,
@@ -1099,7 +1169,7 @@ app.post('/api/chat', requireAuth, async (req: Request, res: Response) => {
     const aiReply = await chatWithInvoices(
       message,
       history,
-      workspaceInvoices,
+      liveInvoices,
       chatAttachment
     );
     res.json({
@@ -1149,7 +1219,7 @@ app.post('/api/suppliers/analyse', requireAuth, async (req: Request, res: Respon
       }
     }
 
-    const analysis = await analyseSuppliersWithGemini(workspaceInvoices);
+    const analysis = await analyseSuppliersWithGemini(liveInvoices, product);
     res.json({
       success: true,
       engine: 'gemini',
@@ -1164,9 +1234,13 @@ app.post('/api/suppliers/analyse', requireAuth, async (req: Request, res: Respon
 
 app.post('/api/reports/generate', async (req: Request, res: Response) => {
   const n8nReportUrl = (process.env.N8N_REPORT_WEBHOOK || '').trim();
+  const { invoices: activeInvoices, isLive } = getActiveInvoices(req);
 
   try {
-    const report = generateDemoReport(workspaceInvoices, req.body || {});
+    const report = generateDemoReport(activeInvoices, {
+      ...(req.body || {}),
+      is_live: isLive,
+    });
     if (n8nEnabled && n8nReportUrl && req.body?.use_n8n === true) {
       const requestId = generateId();
       const raw = (await postJsonToN8n(
@@ -1179,15 +1253,19 @@ app.post('/api/reports/generate', async (req: Request, res: Response) => {
           report_type: req.body?.type,
           date_from: req.body?.date_from || null,
           date_to: req.body?.date_to || null,
-          statistics: { invoice_count: workspaceInvoices.length },
+          statistics: { invoice_count: activeInvoices.length },
         },
         allowHttp
       )) as Record<string, unknown>;
       res.json({
         success: true,
         engine: 'n8n',
+        is_live: isLive,
         title: String(raw?.title || report.title),
         markdown: String(raw?.markdown || report.markdown),
+        summary: report.summary,
+        columns: report.columns,
+        rows: report.rows,
       });
       return;
     }
@@ -1195,8 +1273,12 @@ app.post('/api/reports/generate', async (req: Request, res: Response) => {
     res.json({
       success: true,
       engine: 'deterministic',
+      is_live: isLive,
       title: report.title,
       markdown: report.markdown,
+      summary: report.summary,
+      columns: report.columns,
+      rows: report.rows,
     });
   } catch (err) {
     res.status(400).json({

@@ -1,41 +1,39 @@
 # AuditGuard AI
 
-**Multimodal AI Invoice Intelligence, Financial Audit & Spend Workspace**
+**Stop Invoice Leakage Before Payment Runs — Multimodal AI Invoice Extraction, Financial Auditing & Spend Intelligence**
 
-AuditGuard AI is a full-stack TypeScript web application built with **Express**, **React 19**, **Vite**, **Tailwind CSS v4**, and **Google Gemini (`@google/genai`)**. It combines instant public exploration of a pre-seeded multi-currency invoice dataset with an authenticated workspace for live invoice photo/PDF extraction, multimodal AI chat, arithmetic & duplicate audit detection, supplier spend comparison, and Markdown report generation.
+AuditGuard AI is a full-stack TypeScript web application (**Express + React 19 + Vite + Tailwind CSS v4 + Google Gemini `@google/genai`**) built for businesses, finance teams, and procurement leads who receive invoices across camera photos, scanned PDFs, and multi-currency vendor statements.
 
 ---
 
-## Key Capabilities
+## The Business Problem
 
-### 1. Public Mock-Data Preview + Optional Workspace Sign-In
-- **Instant Open Exploration**: Anyone visiting the app (including automated reviewers and evaluators) can inspect the landing page, multi-currency financial dashboard, 18 pre-seeded sample invoices (`INR`, `USD`, `EUR`, `AED`), flagged audit findings, supplier comparison matrix, and deterministic report generator without logging in.
-- **Unobtrusive Header Sign-In**: A compact **Sign in** button in the top navigation bar (and sidebar footer) unlocks write & AI-compute features:
-  - **First-Run Passcode Claim**: When `WORKSPACE_PASSWORD` is not set in environment variables, the first user can claim workspace ownership once via `/api/auth/claim`, which hashes the passcode using Node's `crypto.scryptSync` with a random 16-byte salt.
-  - **Env-Configured Credentials**: Set `WORKSPACE_USER` and `WORKSPACE_PASSWORD` in environment secrets to lock sign-in to pre-configured credentials.
-  - **Session Security**: Uses HMAC-SHA256 signed Bearer tokens (`SESSION_SECRET` or ephemeral per-boot random 256-bit key) held strictly in client memory rather than `localStorage`.
+Small and mid-sized businesses lose significant margin every quarter to invisible accounts-payable friction and billing errors:
 
-### 2. Multimodal Gemini AI Invoice Extraction & Auditing
-- **Camera Capture & Drag-and-Drop**: Upload single or batch invoice images (`JPEG`, `PNG`, `WebP`) or `PDF` documents, or capture directly on mobile cameras.
-- **Magic-Byte & Dimension Validation** (`src/validation/document.ts`): Verifies actual file signatures (PDF `%PDF-`, JPEG SOI/SOF markers, PNG IHDR chunks, WebP RIFF/VP8 chunks) and prevents decompression/oversized dimension payloads before invoking AI.
-- **SHA-256 Deduplication**: Detects identical binary files via SHA-256 digest and links back to the existing record instead of duplicating entries.
-- **Structured Extraction (`src/ai/gemini.ts`)**: Uses `gemini-4-hydrogen` (`ThinkingLevel.LOW`) with strict JSON Schema output to extract invoice numbers, dates, currency, supplier details/GSTIN, itemized line items, taxes (`CGST`, `SGST`, `IGST`, `tax_amount`), and preliminary audit observations.
-- **Deterministic Post-Processing (`server.ts` & `src/invoices/normalize.ts`)**:
-  - Normalizes flexible payload shapes and enforces finite numbers and ISO dates.
-  - Runs `enrichAuditChecks` to flag duplicate `(invoice_number, supplier)` records and arithmetic mismatches (`subtotal - discount + tax != grand_total`).
+1. **Manual Data Entry Bottlenecks**: Invoices arrive as phone photos, skewed scans, PDFs, and foreign-currency SaaS receipts (`INR`, `USD`, `EUR`, `GBP`, `AED`). Keying line items, GSTINs, and tax splits into spreadsheets wastes hours every week.
+2. **Silent Financial Leakage**:
+   - **Duplicate Billing**: Vendors accidentally (or repeatedly) submit the same invoice number twice.
+   - **Arithmetic & Tax Mismatches**: Printed grand totals do not match `subtotal - discount + tax` (`CGST / SGST / IGST` or generic tax), or tax credits are lost due to missing GSTINs.
+   - **Unnoticed Unit-Price Creep**: The same raw materials or SKUs are billed at higher unit prices across different invoices or suppliers without procurement noticing.
+3. **Heavy Infrastructure Barriers**: Many AI invoice tools require complex workflow orchestrators, external webhook pipelines, and database clusters before a team can scan a single receipt.
 
-### 3. Multimodal AI Financial Assistant (`ChatPanel`)
-- **Workspace-Grounded Q&A**: Answers questions across all loaded invoices with exact currency formatting and clickable invoice source chips that navigate directly to the referenced record.
-- **Attach Invoice Photos in Chat**: Users can attach an invoice image or PDF directly inside the chat drawer to extract totals, verify line items, or compare prices against existing workspace invoices.
+---
 
-### 4. Manual Entry, Inline Editing & Supplier Analytics
-- **Manual Invoice Creation & Full Editing**: Create invoices manually via `POST /api/invoices` or edit invoice numbers, dates, supplier names/GSTINs, line items, and totals inline via `PATCH /api/invoices/:id` (automatically re-running audit math and duplicate checks).
-- **Supplier Spend & Unit-Price Comparison**: Aggregates supplier spend, invoice counts, and flagged exposure across currencies, with optional Gemini AI procurement risk commentary.
-- **Deterministic Financial Reports**: Generates downloadable/printable Markdown executive summaries, audit exception reports, GST tax summaries, and supplier scorecards (`src/demo/report.ts`).
+## How AuditGuard AI Fixes It
 
-### 5. Optional n8n Workflow Integration (Disabled by Default)
-- AuditGuard AI requires **only `GEMINI_API_KEY`** out of the box (`N8N_ENABLED=false` by default).
-- When `N8N_ENABLED=true` and webhook URLs are configured, uploads, chat, supplier analysis, email sync, and report generation can optionally route through self-hosted n8n webhooks (`src/integrations/n8n.ts`) with SSRF URL validation and HMAC webhook signing (`N8N_WEBHOOK_SECRET`).
+AuditGuard AI pairs **multimodal Gemini Vision extraction** with **deterministic financial verification** in a single, ready-to-run full-stack app requiring **only a `GEMINI_API_KEY`**:
+
+- **Snap, Drop & Extract (`UploadView` + `src/ai/gemini.ts`)**: Capture invoice photos directly from a mobile camera or batch-upload JPEG, PNG, WebP, and PDF documents. Gemini (`gemini-4-hydrogen`) extracts structured invoice headers, supplier GSTINs, currency, itemized line items, and tax components into strict JSON.
+- **Deterministic Audit Engine (`enrichAuditChecks` in `server.ts`)**: Never blindly trust LLM math—every extracted or manually entered invoice runs through deterministic server-side checks that automatically flag:
+  - **Duplicate `(invoice_number, supplier)` records** across your workspace.
+  - **Exact binary file duplicates** via SHA-256 content hashing.
+  - **Arithmetic discrepancies** where `subtotal - discount + tax` diverges from `grand_total`, calculating exact financial exposure (`potential_loss`).
+- **Dual-Mode Architecture (Instant Judge Preview + Clean Live Workspace)**:
+  - **Public Preview Mode (Logged Out)**: Visitors, judges, and automated reviewers immediately explore a rich 18-invoice multi-currency dataset across the Dashboard, Invoice Inbox, Audit Queue, Suppliers, and Reports—no login wall blocking evaluation.
+  - **Authenticated Live Workspace (Signed In)**: Clicking **Sign in** in the header switches cleanly out of preview mock data into your isolated, persistent live workspace (`.data/live-invoices.json`) to upload real photos, add/edit invoices, chat with Gemini AI, and generate live reports—with one-click buttons to load or clear sample records whenever needed.
+- **Multimodal AI Financial Assistant (`ChatPanel`)**: Ask natural-language questions grounded strictly in your active workspace (`"Which invoices have calculation errors?"`, `"How much CGST was billed?"`), or **attach a new invoice photo right inside chat** to verify totals against historical records. Clickable invoice badges jump directly to the underlying invoice report.
+- **Multi-Currency Supplier & Unit-Price Intelligence (`SuppliersView`)**: Automatically aggregates spend per `(supplier, currency)`, exposes cross-invoice **unit-price variance** per item, lets you drill into any supplier's invoices, and generates fast Gemini AI procurement risk analysis.
+- **Instant Structured & Exportable Reports (`ReportsView` + `src/demo/report.ts`)**: Generates 6 financial reports (**Executive Summary**, **Monthly Expense**, **Supplier Comparison**, **Financial Leakage**, **GST Summary**, **Purchase Report**) with live KPI cards, structured tables, CSV download, Markdown export, clipboard copy, and print support.
 
 ---
 
@@ -43,100 +41,106 @@ AuditGuard AI is a full-stack TypeScript web application built with **Express**,
 
 ```text
 .
-├── server.ts                        # Express API server, auth middleware, Vite dev & prod static serving
+├── server.ts                         # Express API server, auth middleware, audit checks & Vite/static serving
 ├── src/
 │   ├── ai/
-│   │   └── gemini.ts                # @google/genai client (gemini-4-hydrogen) for extraction, chat, suppliers
+│   │   └── gemini.ts                 # @google/genai (gemini-4-hydrogen) photo/PDF extraction, chat & supplier AI
 │   ├── demo/
-│   │   ├── seed.ts                  # 18 realistic multi-currency sample invoices & audit edge cases
-│   │   └── report.ts                # Deterministic Markdown financial & audit report builder
+│   │   ├── seed.ts                   # 18 realistic multi-currency sample invoices & audit discrepancy cases
+│   │   └── report.ts                 # Multi-currency deterministic report engine (tables + Markdown)
 │   ├── invoices/
-│   │   └── normalize.ts             # Envelope normalization & schema validation
+│   │   └── normalize.ts              # Flexible envelope normalization & strict schema validation
 │   ├── validation/
-│   │   └── document.ts              # Magic-byte sniffing & image dimension guardrails
+│   │   └── document.ts               # Binary magic-byte inspection & image dimension guardrails
 │   ├── integrations/
-│   │   └── n8n.ts                   # Optional webhook client with private-host SSRF protection
+│   │   └── n8n.ts                    # Optional n8n webhook bridge (disabled by default) with SSRF guardrails
 │   └── client/
-│       ├── main.tsx                 # React 19 entry point
-│       ├── index.css                # Tailwind CSS v4 theme & design tokens
-│       ├── types.ts                 # Shared TypeScript interfaces
-│       ├── api.ts                   # Typed fetch client + in-memory Bearer session management
-│       ├── App.tsx                  # Hash-routed shell, header login trigger & view orchestration
+│       ├── main.tsx                  # React 19 entry point
+│       ├── index.css                 # Tailwind CSS v4 theme & typography tokens
+│       ├── types.ts                  # Shared TypeScript domain interfaces
+│       ├── api.ts                    # Typed fetch client + in-memory Bearer token session handling
+│       ├── App.tsx                   # Hash-routed shell, Preview/Live switcher & Auth modal orchestration
 │       └── components/
-│           ├── LandingPage.tsx      # Product overview & workspace preview entry
-│           ├── DashboardView.tsx    # Multi-currency KPI summary & recent audit highlights
-│           ├── InvoicesView.tsx     # Searchable inbox, filters & manual invoice modal
-│           ├── InvoiceDetailView.tsx# Line items, tax breakdown, inline editor & audit actions
-│           ├── UploadView.tsx       # Camera/photo/PDF dropzone & batch Gemini extraction results
-│           ├── AuditView.tsx        # Flagged exceptions queue & resolution workflow
-│           ├── SuppliersView.tsx    # Supplier concentration metrics & Gemini spend analysis
-│           ├── ReportsView.tsx      # On-demand Markdown report generator
-│           ├── EmailView.tsx        # Optional n8n Gmail sync view
-│           ├── SettingsView.tsx     # Runtime engine, security & optional n8n diagnostics
-│           ├── ChatPanel.tsx        # Slide-over multimodal Gemini AI financial assistant
-│           ├── AuthModal.tsx        # Compact sign-in & first-run workspace passcode claim modal
-│           └── StatusTag.tsx        # Audit & payment status badges
-├── index.html                       # SPA root document
-├── package.json                     # Runtime dependencies & build scripts
-├── tsconfig.json                    # Client & shared TypeScript configuration
-└── tsconfig.server.json             # Production server compilation configuration
+│           ├── LandingPage.tsx       # Problem/solution overview & workspace preview entry
+│           ├── DashboardView.tsx     # Multi-currency KPI cards, monthly chart & financial alerts
+│           ├── InvoicesView.tsx      # Searchable/sortable inbox, manual entry, quick pay/delete & CSV export
+│           ├── InvoiceDetailView.tsx # Line items, GST breakdown, inline editor & audit resolution
+│           ├── UploadView.tsx        # Mobile camera capture, image thumbnails & batch Gemini extraction
+│           ├── AuditView.tsx         # Flagged exceptions queue & human verification workflow
+│           ├── SuppliersView.tsx     # Per-currency spend concentration, unit-price variance & Gemini insights
+│           ├── ReportsView.tsx       # Auto-refreshing structured tables, Markdown, CSV & print reports
+│           ├── ChatPanel.tsx         # Slide-over multimodal Gemini AI financial assistant
+│           ├── AuthModal.tsx         # Compact sign-in & first-run workspace passcode claim modal
+│           ├── EmailView.tsx         # Optional n8n Gmail ingestion view (shown only when N8N_ENABLED=true)
+│           ├── SettingsView.tsx      # Runtime diagnostics & AI capability readiness
+│           └── StatusTag.tsx         # Semantic audit & payment status indicators
+├── index.html                        # SPA entry HTML
+├── package.json                      # Dependencies & scripts (dev, lint, build, start)
+├── tsconfig.json                     # Client/shared TypeScript config
+└── tsconfig.server.json              # Server TypeScript build config
 ```
+
+> **Note on Repository History**: The active full-stack TypeScript runtime lives in `server.ts` and `src/`. Legacy Go source files and `workflows/` documentation from an earlier webhook prototype remain for reference; optional n8n automation is turned off by default (`N8N_ENABLED=false`) so the application runs end-to-end with Gemini AI alone.
+
+---
+
+## Security & Reliability Design
+
+- **Server-Side Secret Isolation**: `GEMINI_API_KEY`, `SESSION_SECRET`, and optional webhook secrets are read strictly on the Express backend—never exposed to browser bundles or UI forms.
+- **Protected Write & AI Compute Routes**: Public users can explore preview data freely (`GET /api/invoices`, `GET /api/dashboard`, `POST /api/reports/generate`), while uploads, manual creation, edits, deletes, AI chat, and supplier AI analysis enforce authenticated `Bearer` sessions (`requireAuth`).
+- **Cryptographic Credential & Session Handling**: First-run workspace passcodes are salted with 16 random bytes and hashed using `crypto.scryptSync` (64-byte key); comparisons use `crypto.timingSafeEqual` over SHA-256 digests, and session tokens are signed with HMAC-SHA256 and kept strictly in memory (never `localStorage`).
+- **Pre-AI Binary Document Firewall**: Uploaded images and PDFs pass binary magic-byte signature verification (PDF, JPEG, PNG, WebP) and dimension bounds checks (`src/validation/document.ts`) before reaching `@google/genai`.
+- **SSRF Protection on Optional Webhooks**: When optional n8n webhooks are enabled, outbound URLs are validated against private/loopback/metadata IP ranges in production (`src/integrations/n8n.ts`).
 
 ---
 
 ## Environment Variables
 
-Configure secrets in `.env` (or **Settings > Secrets** in AI Studio). Only `GEMINI_API_KEY` is needed for full AI functionality.
+Only `GEMINI_API_KEY` is required for full AI capabilities.
 
-| Variable | Required | Default | Purpose |
+| Variable | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `GEMINI_API_KEY` | For AI features | — | Server-side API key for `@google/genai` (`gemini-4-hydrogen`) photo extraction, multimodal chat, and supplier analysis |
-| `PORT` | No | `3000` | HTTP server port (`0.0.0.0`) |
-| `APP_ENV` | No | `development` | Environment mode (`development` enables Vite middleware & local HTTP n8n webhooks) |
-| `WORKSPACE_USER` | No | `owner` | Pre-configured workspace username |
-| `WORKSPACE_PASSWORD` | No | — | Pre-configured sign-in password; if omitted, the first visitor can claim a passcode once via the UI |
-| `SESSION_SECRET` | No | Ephemeral random | HMAC-SHA256 signing key for Bearer session tokens |
-| `MAX_UPLOAD_MB` | No | `20` | Maximum upload/attachment file size in MB (`1`–`100`) |
-| `N8N_ENABLED` | No | `false` | Set to `true` to route extraction/chat/email sync to n8n webhooks instead of Gemini AI |
-| `N8N_BASE_URL` | No | — | Base URL for optional n8n instance |
-| `N8N_WEBHOOK_SECRET` | No | — | Shared secret sent in webhook headers |
-| `N8N_INVOICE_ANALYSIS_WEBHOOK` | No | — | Optional n8n single-invoice webhook URL |
-| `N8N_BULK_ANALYSIS_WEBHOOK` | No | — | Optional n8n batch-invoice webhook URL |
-| `N8N_CHAT_WEBHOOK` | No | — | Optional n8n chat webhook URL |
-| `N8N_SUPPLIER_ANALYSIS_WEBHOOK` | No | — | Optional n8n supplier analysis webhook URL |
-| `N8N_EMAIL_FETCH_WEBHOOK` | No | — | Optional n8n email ingestion webhook URL |
-| `N8N_REPORT_WEBHOOK` | No | — | Optional n8n report generation webhook URL |
+| `GEMINI_API_KEY` | For AI features | — | Google Gemini API key (`@google/genai`, `gemini-4-hydrogen`) |
+| `PORT` | No | `3000` | Express server port (`0.0.0.0`) |
+| `APP_ENV` | No | `development` | `development` or `production` |
+| `WORKSPACE_USER` | No | `owner` | Pre-configured sign-in username |
+| `WORKSPACE_PASSWORD` | No | — | Pre-configured sign-in password (if unset, first user sets passcode once in UI) |
+| `SESSION_SECRET` | No | Random 256-bit | HMAC-SHA256 signing secret for Bearer tokens |
+| `MAX_UPLOAD_MB` | No | `20` | Maximum invoice photo/PDF upload size in MB (`1`–`100`) |
+| `N8N_ENABLED` | No | `false` | Set `true` only if routing extraction/chat/email sync to self-hosted n8n webhooks |
 
 ---
 
 ## API Reference
 
-### Public Read & Preview Endpoints
+### Public Preview & Auth Endpoints
 | Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/health` | Runtime diagnostics (backend, Gemini readiness, optional n8n status, upload limit) |
-| `GET` | `/api/auth/status` | Returns `{ authenticated, username, setupRequired, configuredUsername }` |
-| `POST` | `/api/auth/claim` | One-time initial passcode setup when `WORKSPACE_PASSWORD` is unset |
-| `POST` | `/api/auth/login` | Authenticates user and returns a signed 24h Bearer token |
-| `GET` | `/api/dashboard` | Multi-currency spend, tax, flagged count, and potential exposure aggregates |
-| `GET` | `/api/invoices` | Lists invoices with optional `search`, `source`, and `audit` query filters |
-| `GET` | `/api/invoices/:id` | Fetches full invoice details, line items, and audit findings |
-| `POST` | `/api/reports/generate` | Generates deterministic Markdown financial and audit reports |
+| `GET` | `/api/health` | Runtime, Gemini readiness, upload limits, and optional n8n status |
+| `GET` | `/api/auth/status` | Auth session state (`authenticated`, `username`, `setupRequired`) |
+| `POST` | `/api/auth/claim` | One-time initial passcode claim when `WORKSPACE_PASSWORD` is unset |
+| `POST` | `/api/auth/login` | Verifies credentials and returns a signed 24-hour Bearer token |
+| `GET` | `/api/dashboard` | Multi-currency spend, tax, flagged count, and exposure (preview if signed out, live if signed in) |
+| `GET` | `/api/invoices` | Lists active invoices (`is_live: true/false`) with `search`, `source`, `audit` filters |
+| `GET` | `/api/invoices/:id` | Retrieves single invoice detail, line items, and audit findings |
+| `POST` | `/api/reports/generate` | Generates structured report data + Markdown across all 6 financial report types |
 
-### Protected Endpoints (`Authorization: Bearer <token>` Required)
+### Authenticated Live Workspace Endpoints (`Authorization: Bearer <token>`)
 | Method | Path | Description |
 | :--- | :--- | :--- |
-| `POST` | `/api/invoices` | Creates a manual invoice record and runs audit arithmetic/duplicate checks |
-| `PATCH` | `/api/invoices/:id` | Updates payment status, audit status, findings, or invoice details/line items |
+| `POST` | `/api/invoices` | Creates a manual invoice and runs arithmetic + duplicate audit checks |
+| `PATCH` | `/api/invoices/:id` | Updates payment/audit status, notes, supplier/totals, or line items |
 | `DELETE` | `/api/invoices/:id` | Deletes an invoice and clears its binary deduplication hash |
-| `POST` | `/api/invoices/upload` | Validates and extracts single invoice photo/PDF via Gemini AI (or n8n if enabled) |
-| `POST` | `/api/invoices/bulk-upload` | Batch invoice upload & extraction (up to 25 files) |
-| `POST` | `/api/chat` | Multimodal Gemini AI assistant over workspace data + optional photo/PDF attachment |
-| `POST` | `/api/suppliers/analyse` | Generates Gemini AI supplier spend concentration and pricing analysis |
+| `POST` | `/api/invoices/upload` | Validates and extracts single invoice photo/PDF via Gemini AI |
+| `POST` | `/api/invoices/bulk-upload` | Batch invoice extraction (up to 25 files) with SHA-256 deduplication |
+| `POST` | `/api/chat` | Multimodal Gemini AI assistant grounded on live invoices + attached invoice photos |
+| `POST` | `/api/suppliers/analyse` | Generates Gemini AI spend concentration and pricing insights |
+| `POST` | `/api/workspace/load-sample` | Imports the 18 sample invoices into the live workspace for testing |
+| `POST` | `/api/workspace/clear` | Clears all invoices from the live workspace |
 
 ---
 
-## Local Development & Scripts
+## Quick Start
 
 ```bash
 # 1. Install dependencies
@@ -144,25 +148,17 @@ npm install
 
 # 2. Configure environment variables
 cp .env.example .env
-# Add GEMINI_API_KEY=... to .env
+# Set GEMINI_API_KEY=your_key_here in .env
 
-# 3. Start full-stack dev server (Express API + Vite SPA on port 3000)
+# 3. Start full-stack dev server (Express API + Vite React SPA on port 3000)
 npm run dev
 
 # 4. Type-check client and server
 npm run lint
 
-# 5. Build production client & server bundles
+# 5. Build production bundles
 npm run build
 
-# 6. Run production server
+# 6. Start production server
 npm start
 ```
-
----
-
-## Security Design
-- **Server-Side Key Isolation**: `GEMINI_API_KEY` and optional webhook secrets are read exclusively on the Express backend and are never exposed in client bundles or UI settings inputs.
-- **Credential Hashing & Timing Safety**: Passcodes claimed at runtime are salted and hashed with `scryptSync` (`N=16384`, 64-byte key) and verified via `crypto.timingSafeEqual` over SHA-256 digests.
-- **Strict File Validation**: All uploaded invoices and chat attachments undergo binary magic-byte inspection and image dimension bounds checking before reaching `@google/genai`.
-- **No Persistent Browser Token Leakage**: Auth tokens stay strictly in memory (`Authorization: Bearer`) and are never written to `localStorage` or `sessionStorage`.

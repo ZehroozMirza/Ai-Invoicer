@@ -104,8 +104,8 @@ export function AuthModal({
 
         <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 leading-relaxed">
           {setupRequired
-            ? 'Public preview mode lets anyone browse the dashboard and sample invoices. Set a passcode once to enable photo uploads, AI Chat, and editing.'
-            : 'Browsing dashboards and sample invoices is open to everyone. Sign in to upload photos, run AI Chat, or modify records.'}
+            ? 'Preview mode displays sample mock invoices. Set a passcode once to switch to your clean live workspace with Gemini AI photo scanning, AI Chat, and editing.'
+            : 'Preview mode displays sample mock invoices. Sign in to switch to your clean live workspace for uploads, AI Chat, and reports.'}
         </p>
 
         {error && (

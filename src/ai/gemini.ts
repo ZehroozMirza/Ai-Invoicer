@@ -408,34 +408,65 @@ Check if line item totals match subtotal + taxes - discount = grand_total; if di
 }
 
 export async function analyseSuppliersWithGemini(
-  invoices: InvoiceRecord[]
+  invoices: InvoiceRecord[],
+  product?: string
 ): Promise<string> {
+  if (invoices.length === 0) {
+    return 'Your live workspace has no invoices yet. Upload an invoice photo/PDF or add a manual invoice to generate supplier insights.';
+  }
   const ai = getClient();
-  const summary = invoices.map((inv) => ({
-    supplier: inv.supplier?.name,
-    date: inv.invoice_date,
-    currency: inv.currency,
-    grand_total: inv.financials?.grand_total,
-    audit_status: inv.audit?.status,
-    items: (inv.items || []).map((i) => ({
-      name: i.name,
-      unit: i.unit,
-      qty: i.quantity,
-      unit_price: i.unit_price,
-    })),
-  }));
+  const bySupplier = new Map<
+    string,
+    {
+      supplier: string;
+      currency: string;
+      count: number;
+      total: number;
+      flagged: number;
+      items: string[];
+    }
+  >();
+
+  for (const inv of invoices) {
+    const name = inv.supplier?.name || 'Unknown';
+    const cur = inv.currency || 'INR';
+    const key = `${name}|${cur}`;
+    const entry = bySupplier.get(key) || {
+      supplier: name,
+      currency: cur,
+      count: 0,
+      total: 0,
+      flagged: 0,
+      items: [],
+    };
+    entry.count += 1;
+    entry.total += Number(inv.financials?.grand_total || 0);
+    if (inv.audit?.status !== 'verified') entry.flagged += 1;
+    for (const item of inv.items || []) {
+      if (item.name && entry.items.length < 8) {
+        entry.items.push(
+          item.unit_price != null ? `${item.name} (${item.unit_price})` : item.name
+        );
+      }
+    }
+    bySupplier.set(key, entry);
+  }
+
+  const aggregated = Array.from(bySupplier.values()).sort((a, b) => b.total - a.total);
+  const focusNote = product ? ` Focus especially on item/category "${product}".` : '';
 
   const response = await withRetry(() =>
     ai.models.generateContent({
       model: MODEL,
-      contents: `Analyze supplier spend distribution, unit price consistency, and concentration risk from these invoice records:\n${JSON.stringify(summary)}`,
+      contents: `Analyze supplier spend distribution, unit price consistency, and concentration risk from these aggregated invoice metrics.${focusNote}\n${JSON.stringify(aggregated)}`,
       config: {
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         systemInstruction:
-          'Provide a concise, objective procurement analysis in 4-6 bullet points. Note clearly that price comparisons require matching specifications, units, and tax treatment.',
+          'Provide a crisp, objective procurement analysis in 4-5 short bullet points. Note clearly that unit-price comparisons require matching specifications, units, and tax treatment.',
       },
     })
   );
 
   return (response.text || '').trim() || 'No supplier analysis returned.';
 }
+

@@ -15,18 +15,22 @@ import { StatusTag } from './StatusTag';
 
 interface DashboardViewProps {
   invoices: InvoiceRecord[];
+  authenticated?: boolean;
   n8nEnabled?: boolean;
   onNavigate: (view: WorkspaceView) => void;
   onOpenInvoice: (id: string) => void;
+  onLoadSample?: () => void;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export function DashboardView({
   invoices,
+  authenticated = false,
   n8nEnabled = false,
   onNavigate,
   onOpenInvoice,
+  onLoadSample,
 }: DashboardViewProps) {
   const [hoveredMonth, setHoveredMonth] = useState<number | null>(null);
 
@@ -160,6 +164,46 @@ export function DashboardView({
           </button>
         </div>
       </div>
+
+      {/* Empty Live Workspace Quick-Start */}
+      {authenticated && invoices.length === 0 && (
+        <div className="bg-white border border-emerald-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-950">
+              Your live workspace is ready
+            </h2>
+            <p className="text-xs text-slate-600 mt-1">
+              Preview mock data is hidden while signed in. Upload an invoice photo or PDF, add an
+              invoice manually, or load sample invoices to explore reports right away.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('upload')}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap"
+            >
+              Upload Photo / PDF
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('invoices')}
+              className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            >
+              Open Inbox
+            </button>
+            {onLoadSample && (
+              <button
+                type="button"
+                onClick={onLoadSample}
+                className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 underline whitespace-nowrap"
+              >
+                Load sample data
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

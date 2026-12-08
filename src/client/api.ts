@@ -82,7 +82,18 @@ export const api = {
       summary: { configured: number; connected: number };
     }>('/api/n8n/test', { method: 'POST' }),
 
-  getInvoices: () => requestJson<{ invoices: InvoiceRecord[] }>('/api/invoices'),
+  getInvoices: () =>
+    requestJson<{ invoices: InvoiceRecord[]; is_live?: boolean }>('/api/invoices'),
+  loadSampleWorkspace: () =>
+    requestJson<{ invoices: InvoiceRecord[]; count: number }>(
+      '/api/workspace/load-sample',
+      { method: 'POST' }
+    ),
+  clearWorkspace: () =>
+    requestJson<{ invoices: InvoiceRecord[]; count: number }>(
+      '/api/workspace/clear',
+      { method: 'POST' }
+    ),
   getInvoice: (id: string) =>
     requestJson<InvoiceRecord>(`/api/invoices/${encodeURIComponent(id)}`),
   createInvoice: (payload: {
@@ -244,8 +255,24 @@ export const api = {
     requestJson<{
       success: boolean;
       engine: string;
+      is_live?: boolean;
       title: string;
       markdown: string;
+      summary?: {
+        invoiceCount: number;
+        flaggedCount: number;
+        paidCount: number;
+        pendingCount: number;
+        currencies: Array<{
+          currency: string;
+          count: number;
+          total: number;
+          tax: number;
+          potentialLoss: number;
+        }>;
+      };
+      columns?: string[];
+      rows?: string[][];
     }>('/api/reports/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

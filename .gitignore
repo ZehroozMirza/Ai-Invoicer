@@ -3,3 +3,4 @@ auditguard
 *.log
 *.zip
 invoice blog image.png
+.data/
