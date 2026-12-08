@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Lock, ShieldCheck, X } from 'lucide-react';
 import { api, setAuthToken } from '../api';
 import type { AuthStatus } from '../types';
 
@@ -18,37 +18,37 @@ export function AuthModal({
   onAuthenticated,
   onToast,
 }: AuthModalProps) {
-  const setupRequired = Boolean(authStatus?.setupRequired);
-  const [username, setUsername] = useState(authStatus?.configuredUsername || 'owner');
+  const configured = authStatus?.configured !== false;
+  const [username, setUsername] = useState(authStatus?.configuredUsername || '');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open && !username && authStatus?.configuredUsername) {
+      setUsername(authStatus.configuredUsername);
+    }
+  }, [open, authStatus?.configuredUsername, username]);
 
   if (!open) return null;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || !configured) return;
     setError(null);
     setSubmitting(true);
     try {
-      const res = setupRequired
-        ? await api.claimAdmin({ username: username.trim() || 'owner', password })
-        : await api.login({ username: username.trim(), password });
-
+      const res = await api.login({ username: username.trim(), password });
       setAuthToken(res.token);
       onAuthenticated({
         authenticated: true,
         username: res.username,
         setupRequired: false,
+        configured: true,
         configuredUsername: res.username,
       });
       setPassword('');
-      onToast(
-        setupRequired
-          ? `Workspace unlocked as ${res.username}`
-          : `Signed in as ${res.username}`
-      );
+      onToast(`Signed in as ${res.username}`);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
@@ -72,23 +72,17 @@ export function AuthModal({
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">
-              {setupRequired ? (
-                <KeyRound className="w-4 h-4" aria-hidden="true" />
-              ) : (
-                <Lock className="w-4 h-4" aria-hidden="true" />
-              )}
+              <Lock className="w-4 h-4" aria-hidden="true" />
             </div>
             <div>
               <h2
                 id="auth-modal-title"
                 className="font-display text-base font-bold text-slate-950"
               >
-                {setupRequired ? 'Create workspace passcode' : 'Sign in to workspace'}
+                Sign in to workspace
               </h2>
               <p className="text-xs text-slate-500">
-                {setupRequired
-                  ? 'First-run setup to unlock uploads & AI'
-                  : 'Unlock Gemini photo scanning, AI Chat & edits'}
+                Unlock your live workspace, uploads &amp; AI
               </p>
             </div>
           </div>
@@ -103,10 +97,16 @@ export function AuthModal({
         </div>
 
         <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 leading-relaxed">
-          {setupRequired
-            ? 'Preview mode displays sample mock invoices. Set a passcode once to switch to your clean live workspace with Gemini AI photo scanning, AI Chat, and editing.'
-            : 'Preview mode displays sample mock invoices. Sign in to switch to your clean live workspace for uploads, AI Chat, and reports.'}
+          Preview mode displays sample mock invoices. Sign in with your workspace credentials to
+          switch to your live workspace for photo uploads, AI Chat, and reports.
         </p>
+
+        {!configured && (
+          <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            Workspace password is not configured yet. Add <code>WORKSPACE_PASSWORD</code> or{' '}
+            <code>WORKSPACE_USER_PASS</code> in environment variables.
+          </div>
+        )}
 
         {error && (
           <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
@@ -123,20 +123,20 @@ export function AuthModal({
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
+              placeholder="Enter workspace username"
               className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 focus:bg-white"
             />
           </label>
 
           <label className="block font-medium text-slate-700">
-            {setupRequired ? 'Choose passcode (min 4 characters)' : 'Passcode'}
+            Password
             <input
               type="password"
               required
-              minLength={setupRequired ? 4 : 1}
-              autoComplete={setupRequired ? 'new-password' : 'current-password'}
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter passcode"
+              placeholder="Enter workspace password"
               className="mt-1 w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 focus:bg-white"
             />
           </label>
@@ -151,17 +151,11 @@ export function AuthModal({
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || !configured}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors"
             >
               <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>
-                {submitting
-                  ? 'Verifying…'
-                  : setupRequired
-                    ? 'Set Passcode & Unlock'
-                    : 'Sign In'}
-              </span>
+              <span>{submitting ? 'Signing in…' : 'Sign In'}</span>
             </button>
           </div>
         </form>

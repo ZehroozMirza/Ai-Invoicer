@@ -65,6 +65,7 @@ export interface AuthStatus {
   authenticated: boolean;
   username: string | null;
   setupRequired: boolean;
+  configured?: boolean;
   configuredUsername: string;
 }
 

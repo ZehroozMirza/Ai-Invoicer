@@ -1,12 +1,13 @@
 import { useState, useRef, useEffect, type FormEvent, type ChangeEvent } from 'react';
 import { Send, RotateCcw, FileText, Sparkles, ImagePlus, X } from 'lucide-react';
 import { api } from '../api';
-import type { ChatMessage, HealthStatus } from '../types';
+import type { ChatMessage, HealthStatus, InvoiceRecord } from '../types';
 
 interface ChatPanelProps {
   messages: ChatMessage[];
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
   health: HealthStatus | null;
+  invoices?: InvoiceRecord[];
   authenticated: boolean;
   onRequireAuth: () => void;
   onOpenInvoice: (id: string) => void;
@@ -35,6 +36,7 @@ export function ChatPanel({
   messages,
   setMessages,
   health,
+  invoices,
   authenticated,
   onRequireAuth,
   onOpenInvoice,
@@ -106,6 +108,7 @@ export function ChatPanel({
         message: trimmed,
         history: historyPayload,
         engine: n8nEnabled ? engine : 'gemini',
+        invoices,
         attachment: currentPhoto
           ? {
               base64: currentPhoto.dataUrl,

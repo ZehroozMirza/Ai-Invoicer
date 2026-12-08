@@ -155,7 +155,10 @@ export function SuppliersView({
     }
     setAnalysing(true);
     try {
-      const res = await api.analyseSuppliers(productFocus.trim() || undefined);
+      const res = await api.analyseSuppliers(
+        productFocus.trim() || undefined,
+        invoices
+      );
       setAnalysisText(res.message);
       setAnalysisEngine(res.engine);
     } catch (err) {

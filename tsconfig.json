@@ -12,6 +12,6 @@
     "resolveJsonModule": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["server.ts", "vite.config.ts", "src/**/*"],
+  "include": ["server.ts", "api/**/*", "vite.config.ts", "src/**/*"],
   "exclude": ["node_modules", "dist"]
 }

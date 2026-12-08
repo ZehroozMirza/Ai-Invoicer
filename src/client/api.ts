@@ -51,24 +51,18 @@ export function formatMoney(value: number | null | undefined, currency = 'INR'):
 
 export const api = {
   getAuthStatus: () => requestJson<AuthStatus>('/api/auth/status'),
-  claimAdmin: (payload: { username: string; password: string }) =>
-    requestJson<{ authenticated: boolean; username: string; token: string; setupRequired: boolean }>(
-      '/api/auth/claim',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }
-    ),
   login: (payload: { username: string; password: string }) =>
-    requestJson<{ authenticated: boolean; username: string; token: string; setupRequired: boolean }>(
-      '/api/auth/login',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }
-    ),
+    requestJson<{
+      authenticated: boolean;
+      username: string;
+      token: string;
+      setupRequired: boolean;
+      configured?: boolean;
+    }>('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   getHealth: () => requestJson<HealthStatus>('/api/health'),
   getN8nStatus: () => requestJson<N8nStatusResponse>('/api/n8n/status'),
   testN8n: () =>
@@ -84,6 +78,15 @@ export const api = {
 
   getInvoices: () =>
     requestJson<{ invoices: InvoiceRecord[]; is_live?: boolean }>('/api/invoices'),
+  syncWorkspace: (invoices: InvoiceRecord[]) =>
+    requestJson<{ invoices: InvoiceRecord[]; count: number }>(
+      '/api/workspace/sync',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invoices }),
+      }
+    ),
   loadSampleWorkspace: () =>
     requestJson<{ invoices: InvoiceRecord[]; count: number }>(
       '/api/workspace/load-sample',
@@ -182,6 +185,7 @@ export const api = {
     message: string;
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
     engine: 'auto' | 'gemini' | 'n8n';
+    invoices?: InvoiceRecord[];
     attachment?: {
       base64: string;
       filename?: string;
@@ -236,13 +240,13 @@ export const api = {
       }>;
     }>('/api/email-history'),
 
-  analyseSuppliers: (product?: string) =>
+  analyseSuppliers: (product?: string, invoices?: InvoiceRecord[]) =>
     requestJson<{ success: boolean; engine: string; message: string }>(
       '/api/suppliers/analyse',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ product: product || '' }),
+        body: JSON.stringify({ product: product || '', invoices }),
       }
     ),
 
@@ -251,6 +255,7 @@ export const api = {
     date_from: string;
     date_to: string;
     use_n8n?: boolean;
+    invoices?: InvoiceRecord[];
   }) =>
     requestJson<{
       success: boolean;

@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
@@ -32,13 +33,16 @@ function generateId(): string {
   return crypto.randomBytes(16).toString('hex');
 }
 
+const isVercel = Boolean(process.env.VERCEL);
 const allowHttp = env('APP_ENV', 'development') === 'development';
 const n8nEnabled = process.env.N8N_ENABLED?.toLowerCase() === 'true';
 const demoMode = process.env.DEMO_MODE
   ? process.env.DEMO_MODE.toLowerCase() === 'true'
   : !process.env.MONGODB_URI;
 
-const LIVE_DATA_DIR = path.resolve(process.cwd(), '.data');
+const LIVE_DATA_DIR = isVercel
+  ? path.join(os.tmpdir(), 'auditguard-data')
+  : path.resolve(process.cwd(), '.data');
 const LIVE_DATA_FILE = path.join(LIVE_DATA_DIR, 'live-invoices.json');
 
 function loadLiveInvoices(): InvoiceRecord[] {
@@ -57,7 +61,7 @@ function saveLiveInvoices(records: InvoiceRecord[]): void {
     fs.mkdirSync(LIVE_DATA_DIR, { recursive: true });
     fs.writeFileSync(LIVE_DATA_FILE, JSON.stringify(records, null, 2), 'utf8');
   } catch {
-    // Non-fatal if filesystem is read-only
+    // Non-fatal on ephemeral/read-only environments
   }
 }
 
@@ -237,34 +241,54 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 
 app.use(express.json({ limit: '15mb' }));
 
-// Session signing key (read from env or generate ephemeral in-memory secret)
-const sessionSecret =
-  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
-
-interface ClaimedAdmin {
-  username: string;
-  salt: string;
-  hashHex: string;
+function getConfiguredUsername(): string {
+  return (
+    (process.env.WORKSPACE_USER || process.env.WORKSPACE_USERNAME || '').trim() ||
+    'owner'
+  );
 }
 
-let claimedAdmin: ClaimedAdmin | null = null;
+function getConfiguredPassword(): string {
+  const candidates = [
+    process.env.WORKSPACE_PASSWORD,
+    process.env.WORKSPACE_USER_PASS,
+    process.env.WORKSPACE_USER_Pass,
+    process.env.WORKSPACE_PASS,
+    process.env.WORKSPACE_USER_PASSWORD,
+  ];
+  for (const val of candidates) {
+    if (typeof val === 'string' && val.trim() !== '') {
+      return val.trim();
+    }
+  }
+  return '';
+}
 
 function isEnvPasswordConfigured(): boolean {
-  return Boolean((process.env.WORKSPACE_PASSWORD || '').trim());
+  return Boolean(getConfiguredPassword());
 }
 
-function isSetupRequired(): boolean {
-  return !isEnvPasswordConfigured() && !claimedAdmin;
+// Stable HMAC key across serverless instances when SESSION_SECRET or workspace/AI secrets are configured
+function resolveSessionSecret(): string {
+  const explicit = (process.env.SESSION_SECRET || '').trim();
+  if (explicit) return explicit;
+  const pwd = getConfiguredPassword();
+  const gemini = (process.env.GEMINI_API_KEY || '').trim();
+  if (pwd || gemini) {
+    return crypto
+      .createHmac('sha256', 'auditguard-session-derive-v1')
+      .update(`${getConfiguredUsername()}:${pwd}:${gemini}`)
+      .digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
 }
+
+const sessionSecret = resolveSessionSecret();
 
 function safeEqualText(a: string, b: string): boolean {
   const ha = crypto.createHash('sha256').update(a).digest();
   const hb = crypto.createHash('sha256').update(b).digest();
   return crypto.timingSafeEqual(ha, hb);
-}
-
-function hashPasswordScrypt(password: string, salt: string): string {
-  return crypto.scryptSync(password, salt, 64).toString('hex');
 }
 
 function issueAuthToken(username: string): string {
@@ -331,51 +355,44 @@ function getActiveInvoices(req: Request): { invoices: InvoiceRecord[]; isLive: b
   return { invoices: demoInvoices, isLive: false };
 }
 
+function resolveLivePoolWithFallback(bodyInvoices: unknown): InvoiceRecord[] {
+  if (liveInvoices.length > 0) return liveInvoices;
+  if (Array.isArray(bodyInvoices) && bodyInvoices.length > 0) {
+    const valid = bodyInvoices
+      .filter(
+        (item): item is InvoiceRecord =>
+          Boolean(item && typeof item === 'object' && 'id' in item && 'invoice_number' in item)
+      )
+      .slice(0, 200);
+    if (valid.length > 0) {
+      liveInvoices = valid;
+      saveLiveInvoices(liveInvoices);
+    }
+  }
+  return liveInvoices;
+}
+
 app.get('/api/auth/status', (req: Request, res: Response) => {
   const user = getAuthenticatedUser(req);
   res.json({
     authenticated: Boolean(user),
     username: user?.username || null,
-    setupRequired: isSetupRequired(),
-    configuredUsername: (process.env.WORKSPACE_USER || '').trim() || 'owner',
+    setupRequired: false,
+    configured: isEnvPasswordConfigured(),
+    configuredUsername: getConfiguredUsername(),
   });
 });
 
-app.post('/api/auth/claim', (req: Request, res: Response) => {
-  if (!isSetupRequired()) {
-    res.status(409).json({
-      error: 'Workspace passcode is already configured. Please sign in instead.',
-    });
-    return;
-  }
-  const rawUser = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
-  const username = rawUser || env('WORKSPACE_USER', 'owner');
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  if (username.length < 2 || username.length > 64) {
-    res.status(400).json({ error: 'Username must be between 2 and 64 characters.' });
-    return;
-  }
-  if (password.length < 4 || password.length > 128) {
-    res.status(400).json({ error: 'Passcode must be between 4 and 128 characters.' });
-    return;
-  }
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hashHex = hashPasswordScrypt(password, salt);
-  claimedAdmin = { username, salt, hashHex };
-  const token = issueAuthToken(username);
-  res.json({
-    authenticated: true,
-    username,
-    token,
-    setupRequired: false,
+app.post('/api/auth/claim', (_req: Request, res: Response) => {
+  res.status(403).json({
+    error: 'Workspace passcode setup via the UI is disabled. Sign in with configured environment credentials.',
   });
 });
 
 app.post('/api/auth/login', (req: Request, res: Response) => {
-  if (isSetupRequired()) {
-    res.status(400).json({
-      error: 'Set your initial workspace passcode first.',
-      setupRequired: true,
+  if (!isEnvPasswordConfigured()) {
+    res.status(503).json({
+      error: 'Workspace password is not configured in server environment variables.',
     });
     return;
   }
@@ -386,36 +403,19 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     return;
   }
 
-  if (isEnvPasswordConfigured()) {
-    const expectedUser = (process.env.WORKSPACE_USER || '').trim() || 'owner';
-    const expectedPass = (process.env.WORKSPACE_PASSWORD || '').trim();
-    if (!safeEqualText(username, expectedUser) || !safeEqualText(password, expectedPass)) {
-      res.status(401).json({ error: 'Invalid workspace credentials.' });
-      return;
-    }
-    const token = issueAuthToken(expectedUser);
-    res.json({ authenticated: true, username: expectedUser, token, setupRequired: false });
-    return;
-  }
-
-  if (!claimedAdmin) {
-    res.status(401).json({ error: 'Workspace credentials not configured.' });
-    return;
-  }
-  const candidateHash = hashPasswordScrypt(password, claimedAdmin.salt);
-  if (
-    !safeEqualText(username, claimedAdmin.username) ||
-    !safeEqualText(candidateHash, claimedAdmin.hashHex)
-  ) {
+  const expectedUser = getConfiguredUsername();
+  const expectedPass = getConfiguredPassword();
+  if (!safeEqualText(username, expectedUser) || !safeEqualText(password, expectedPass)) {
     res.status(401).json({ error: 'Invalid workspace credentials.' });
     return;
   }
-  const token = issueAuthToken(claimedAdmin.username);
+  const token = issueAuthToken(expectedUser);
   res.json({
     authenticated: true,
-    username: claimedAdmin.username,
+    username: expectedUser,
     token,
     setupRequired: false,
+    configured: true,
   });
 });
 
@@ -464,6 +464,11 @@ app.post('/api/n8n/test', async (_req: Request, res: Response) => {
   }
   const result = await testN8nConnectivity(allowHttp);
   res.json(result);
+});
+
+app.post('/api/workspace/sync', requireAuth, (req: Request, res: Response) => {
+  const pool = resolveLivePoolWithFallback(req.body?.invoices);
+  res.json({ invoices: pool, count: pool.length });
 });
 
 app.post('/api/workspace/load-sample', requireAuth, (_req: Request, res: Response) => {
@@ -1166,10 +1171,11 @@ app.post('/api/chat', requireAuth, async (req: Request, res: Response) => {
       }
     }
 
+    const chatPool = resolveLivePoolWithFallback(req.body?.invoices);
     const aiReply = await chatWithInvoices(
       message,
       history,
-      liveInvoices,
+      chatPool,
       chatAttachment
     );
     res.json({
@@ -1219,7 +1225,8 @@ app.post('/api/suppliers/analyse', requireAuth, async (req: Request, res: Respon
       }
     }
 
-    const analysis = await analyseSuppliersWithGemini(liveInvoices, product);
+    const supPool = resolveLivePoolWithFallback(req.body?.invoices);
+    const analysis = await analyseSuppliersWithGemini(supPool, product);
     res.json({
       success: true,
       engine: 'gemini',
@@ -1235,9 +1242,12 @@ app.post('/api/suppliers/analyse', requireAuth, async (req: Request, res: Respon
 app.post('/api/reports/generate', async (req: Request, res: Response) => {
   const n8nReportUrl = (process.env.N8N_REPORT_WEBHOOK || '').trim();
   const { invoices: activeInvoices, isLive } = getActiveInvoices(req);
+  const reportPool = isLive
+    ? resolveLivePoolWithFallback(req.body?.invoices)
+    : activeInvoices;
 
   try {
-    const report = generateDemoReport(activeInvoices, {
+    const report = generateDemoReport(reportPool, {
       ...(req.body || {}),
       is_live: isLive,
     });
@@ -1379,4 +1389,8 @@ export class ErrorOverlay {}
   });
 }
 
-void startServer();
+if (!isVercel) {
+  void startServer();
+}
+
+export default app;

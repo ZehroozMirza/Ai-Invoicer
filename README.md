@@ -30,7 +30,7 @@ AuditGuard AI pairs **multimodal Gemini Vision extraction** with **deterministic
   - **Arithmetic discrepancies** where `subtotal - discount + tax` diverges from `grand_total`, calculating exact financial exposure (`potential_loss`).
 - **Dual-Mode Architecture (Instant Judge Preview + Clean Live Workspace)**:
   - **Public Preview Mode (Logged Out)**: Visitors, judges, and automated reviewers immediately explore a rich 18-invoice multi-currency dataset across the Dashboard, Invoice Inbox, Audit Queue, Suppliers, and Reports—no login wall blocking evaluation.
-  - **Authenticated Live Workspace (Signed In)**: Clicking **Sign in** in the header switches cleanly out of preview mock data into your isolated, persistent live workspace (`.data/live-invoices.json`) to upload real photos, add/edit invoices, chat with Gemini AI, and generate live reports—with one-click buttons to load or clear sample records whenever needed.
+  - **Authenticated Live Workspace (Signed In)**: Clicking **Sign in** in the header switches cleanly out of preview mock data into your isolated live workspace to upload real photos, add/edit invoices, chat with Gemini AI, and generate live reports—with one-click buttons to load or clear sample records whenever needed. Passcodes are configured strictly via environment secrets (`WORKSPACE_USER` + `WORKSPACE_PASSWORD` or `WORKSPACE_USER_PASS`); self-serve UI registration/claiming is disabled.
 - **Multimodal AI Financial Assistant (`ChatPanel`)**: Ask natural-language questions grounded strictly in your active workspace (`"Which invoices have calculation errors?"`, `"How much CGST was billed?"`), or **attach a new invoice photo right inside chat** to verify totals against historical records. Clickable invoice badges jump directly to the underlying invoice report.
 - **Multi-Currency Supplier & Unit-Price Intelligence (`SuppliersView`)**: Automatically aggregates spend per `(supplier, currency)`, exposes cross-invoice **unit-price variance** per item, lets you drill into any supplier's invoices, and generates fast Gemini AI procurement risk analysis.
 - **Instant Structured & Exportable Reports (`ReportsView` + `src/demo/report.ts`)**: Generates 6 financial reports (**Executive Summary**, **Monthly Expense**, **Supplier Comparison**, **Financial Leakage**, **GST Summary**, **Purchase Report**) with live KPI cards, structured tables, CSV download, Markdown export, clipboard copy, and print support.
@@ -42,6 +42,9 @@ AuditGuard AI pairs **multimodal Gemini Vision extraction** with **deterministic
 ```text
 .
 ├── server.ts                         # Express API server, auth middleware, audit checks & Vite/static serving
+├── api/
+│   └── index.ts                      # Vercel serverless function entrypoint exporting the Express app
+├── vercel.json                       # Vercel build, SPA rewrite & /api/* serverless routing configuration
 ├── src/
 │   ├── ai/
 │   │   └── gemini.ts                 # @google/genai (gemini-4-hydrogen) photo/PDF extraction, chat & supplier AI
@@ -88,7 +91,7 @@ AuditGuard AI pairs **multimodal Gemini Vision extraction** with **deterministic
 
 - **Server-Side Secret Isolation**: `GEMINI_API_KEY`, `SESSION_SECRET`, and optional webhook secrets are read strictly on the Express backend—never exposed to browser bundles or UI forms.
 - **Protected Write & AI Compute Routes**: Public users can explore preview data freely (`GET /api/invoices`, `GET /api/dashboard`, `POST /api/reports/generate`), while uploads, manual creation, edits, deletes, AI chat, and supplier AI analysis enforce authenticated `Bearer` sessions (`requireAuth`).
-- **Cryptographic Credential & Session Handling**: First-run workspace passcodes are salted with 16 random bytes and hashed using `crypto.scryptSync` (64-byte key); comparisons use `crypto.timingSafeEqual` over SHA-256 digests, and session tokens are signed with HMAC-SHA256 and kept strictly in memory (never `localStorage`).
+- **Cryptographic Credential & Session Handling**: Credentials are read strictly from server environment variables (`WORKSPACE_USER` + `WORKSPACE_PASSWORD`/`WORKSPACE_USER_PASS`), compared using `crypto.timingSafeEqual` over SHA-256 digests, and session tokens are signed with HMAC-SHA256 and kept strictly in memory (never `localStorage`).
 - **Pre-AI Binary Document Firewall**: Uploaded images and PDFs pass binary magic-byte signature verification (PDF, JPEG, PNG, WebP) and dimension bounds checks (`src/validation/document.ts`) before reaching `@google/genai`.
 - **SSRF Protection on Optional Webhooks**: When optional n8n webhooks are enabled, outbound URLs are validated against private/loopback/metadata IP ranges in production (`src/integrations/n8n.ts`).
 
@@ -104,8 +107,8 @@ Only `GEMINI_API_KEY` is required for full AI capabilities.
 | `PORT` | No | `3000` | Express server port (`0.0.0.0`) |
 | `APP_ENV` | No | `development` | `development` or `production` |
 | `WORKSPACE_USER` | No | `owner` | Pre-configured sign-in username |
-| `WORKSPACE_PASSWORD` | No | — | Pre-configured sign-in password (if unset, first user sets passcode once in UI) |
-| `SESSION_SECRET` | No | Random 256-bit | HMAC-SHA256 signing secret for Bearer tokens |
+| `WORKSPACE_PASSWORD` | Yes (for sign-in) | — | Pre-configured sign-in password (`WORKSPACE_USER_PASS` is also supported) |
+| `SESSION_SECRET` | Recommended | Derived from secrets | HMAC-SHA256 signing secret for Bearer tokens |
 | `MAX_UPLOAD_MB` | No | `20` | Maximum invoice photo/PDF upload size in MB (`1`–`100`) |
 | `N8N_ENABLED` | No | `false` | Set `true` only if routing extraction/chat/email sync to self-hosted n8n webhooks |
 
@@ -118,8 +121,7 @@ Only `GEMINI_API_KEY` is required for full AI capabilities.
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | Runtime, Gemini readiness, upload limits, and optional n8n status |
 | `GET` | `/api/auth/status` | Auth session state (`authenticated`, `username`, `setupRequired`) |
-| `POST` | `/api/auth/claim` | One-time initial passcode claim when `WORKSPACE_PASSWORD` is unset |
-| `POST` | `/api/auth/login` | Verifies credentials and returns a signed 24-hour Bearer token |
+| `POST` | `/api/auth/login` | Verifies env credentials and returns a signed 24-hour Bearer token |
 | `GET` | `/api/dashboard` | Multi-currency spend, tax, flagged count, and exposure (preview if signed out, live if signed in) |
 | `GET` | `/api/invoices` | Lists active invoices (`is_live: true/false`) with `search`, `source`, `audit` filters |
 | `GET` | `/api/invoices/:id` | Retrieves single invoice detail, line items, and audit findings |
@@ -135,6 +137,7 @@ Only `GEMINI_API_KEY` is required for full AI capabilities.
 | `POST` | `/api/invoices/bulk-upload` | Batch invoice extraction (up to 25 files) with SHA-256 deduplication |
 | `POST` | `/api/chat` | Multimodal Gemini AI assistant grounded on live invoices + attached invoice photos |
 | `POST` | `/api/suppliers/analyse` | Generates Gemini AI spend concentration and pricing insights |
+| `POST` | `/api/workspace/sync` | Re-hydrates live workspace invoices across serverless cold starts |
 | `POST` | `/api/workspace/load-sample` | Imports the 18 sample invoices into the live workspace for testing |
 | `POST` | `/api/workspace/clear` | Clears all invoices from the live workspace |
 
@@ -162,3 +165,17 @@ npm run build
 # 6. Start production server
 npm start
 ```
+
+---
+
+## Deploying to Vercel
+
+AuditGuard AI includes `vercel.json` and `api/index.ts` for zero-config full-stack deployment on Vercel:
+
+1. Push this repository to GitHub and import it in Vercel (**Framework Preset**: `Other` / `Vite`, **Build Command**: `npm run build`, **Output Directory**: `dist/client`).
+2. Add Environment Variables in Vercel **Project Settings → Environment Variables**:
+   - `GEMINI_API_KEY` — Your Gemini API key
+   - `WORKSPACE_USER` — Sign-in username (e.g. `mirza`)
+   - `WORKSPACE_PASSWORD` (or `WORKSPACE_USER_PASS`) — Sign-in password
+   - `SESSION_SECRET` — Random 32+ character signing string
+3. Deploy. Static assets and bundled images serve from Vercel CDN, `/api/*` runs as a Node serverless function, and live workspace records sync automatically across requests.

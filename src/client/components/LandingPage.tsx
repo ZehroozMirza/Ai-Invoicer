@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, FileCheck2, ShieldAlert, Workflow, Sparkles } from 'lucide-react';
+import heroWorkspaceImg from '../../assets/images/hero_audit_workspace_1796712069340.jpg';
+import workflowPipelineImg from '../../assets/images/workflow_pipeline_visual_1796712069174.jpg';
 
 interface LandingPageProps {
   onOpenWorkspace: (initialView?: 'dashboard' | 'chat' | 'upload') => void;
@@ -100,7 +102,7 @@ export function LandingPage({ onOpenWorkspace }: LandingPageProps) {
             <div className="h-full min-h-[320px] rounded-xl overflow-hidden border border-slate-200 bg-slate-900">
               {!heroImgFailed ? (
                 <img
-                  src="/src/assets/images/hero_audit_workspace_1796712069340.jpg"
+                  src={heroWorkspaceImg}
                   alt="Finance controller reviewing structured commercial invoices and ledger records"
                   referrerPolicy="no-referrer"
                   onError={() => setHeroImgFailed(true)}
@@ -235,7 +237,7 @@ export function LandingPage({ onOpenWorkspace }: LandingPageProps) {
               <div className="rounded-xl overflow-hidden border border-slate-800 bg-slate-950 aspect-video">
                 {!pipeImgFailed ? (
                   <img
-                    src="/src/assets/images/workflow_pipeline_visual_1796712069174.jpg"
+                    src={workflowPipelineImg}
                     alt="Isometric pipeline showing invoice extraction, validation, and ledger analytics"
                     referrerPolicy="no-referrer"
                     onError={() => setPipeImgFailed(true)}

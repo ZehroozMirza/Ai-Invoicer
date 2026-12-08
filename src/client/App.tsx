@@ -115,6 +115,27 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toastMsg]);
 
+const LIVE_CACHE_KEY = 'auditguard_live_invoices_v1';
+
+function readCachedLiveInvoices(): InvoiceRecord[] {
+  try {
+    const raw = window.localStorage.getItem(LIVE_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as InvoiceRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedLiveInvoices(records: InvoiceRecord[]): void {
+  try {
+    window.localStorage.setItem(LIVE_CACHE_KEY, JSON.stringify(records));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
   const refreshData = useCallback(async () => {
     try {
       const [h, inv, auth] = await Promise.all([
@@ -123,8 +144,21 @@ export function App() {
         api.getAuthStatus(),
       ]);
       setHealth(h);
-      setInvoices(inv.invoices || []);
       setAuthStatus(auth);
+
+      let nextInvoices = inv.invoices || [];
+      if (auth.authenticated) {
+        if (nextInvoices.length === 0) {
+          const cached = readCachedLiveInvoices();
+          if (cached.length > 0) {
+            const synced = await api.syncWorkspace(cached);
+            nextInvoices = synced.invoices || cached;
+          }
+        } else {
+          writeCachedLiveInvoices(nextInvoices);
+        }
+      }
+      setInvoices(nextInvoices);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not load workspace');
     } finally {
@@ -136,6 +170,12 @@ export function App() {
     void refreshData();
   }, [refreshData]);
 
+  useEffect(() => {
+    if (authStatus?.authenticated) {
+      writeCachedLiveInvoices(invoices);
+    }
+  }, [authStatus?.authenticated, invoices]);
+
   function handleSignOut() {
     setAuthToken(null);
     setAuthStatus((prev) =>
@@ -145,6 +185,7 @@ export function App() {
             authenticated: false,
             username: null,
             setupRequired: false,
+            configured: true,
             configuredUsername: 'owner',
           }
     );
@@ -155,7 +196,9 @@ export function App() {
   async function handleLoadSample() {
     try {
       const res = await api.loadSampleWorkspace();
-      setInvoices(res.invoices || []);
+      const next = res.invoices || [];
+      setInvoices(next);
+      writeCachedLiveInvoices(next);
       showToast(`Loaded ${res.count} sample invoices into your workspace`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not load sample invoices');
@@ -166,6 +209,7 @@ export function App() {
     try {
       await api.clearWorkspace();
       setInvoices([]);
+      writeCachedLiveInvoices([]);
       showToast('Workspace cleared');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not clear workspace');
@@ -536,6 +580,7 @@ export function App() {
                     messages={chatMessages}
                     setMessages={setChatMessages}
                     health={health}
+                    invoices={invoices}
                     authenticated={Boolean(authStatus?.authenticated)}
                     onRequireAuth={() => setAuthModalOpen(true)}
                     onOpenInvoice={openInvoice}
@@ -609,6 +654,7 @@ export function App() {
                 messages={chatMessages}
                 setMessages={setChatMessages}
                 health={health}
+                invoices={invoices}
                 authenticated={Boolean(authStatus?.authenticated)}
                 onRequireAuth={() => setAuthModalOpen(true)}
                 onOpenInvoice={openInvoice}

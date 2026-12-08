@@ -58,6 +58,7 @@ export function ReportsView({ invoices, onToast }: ReportsViewProps) {
           type: reportType,
           date_from: dateFrom,
           date_to: dateTo,
+          invoices,
         });
         setReport({
           title: res.title,

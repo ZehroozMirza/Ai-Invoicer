@@ -95,6 +95,45 @@ export function UploadView({
     addFiles(Array.from(e.dataTransfer.files || []));
   }
 
+async function compressImageIfNeeded(file: File): Promise<File> {
+  if (!file.type.startsWith('image/') || file.size <= 2.8 * 1024 * 1024) {
+    return file;
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      const url = URL.createObjectURL(file);
+      el.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(el);
+      };
+      el.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('Image decode failed'));
+      };
+      el.src = url;
+    });
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+    ctx.drawImage(img, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.84)
+    );
+    if (!blob || blob.size >= file.size) return file;
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'invoice';
+    return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return file;
+  }
+}
+
   async function handleUpload() {
     if (!queued.length || uploading) return;
     if (!authenticated) {
@@ -106,10 +145,10 @@ export function UploadView({
     setResults([]);
     try {
       const effectiveEngine = n8nEnabled ? engine : 'gemini';
-      const data = await api.uploadInvoices(
-        queued.map((q) => q.file),
-        effectiveEngine
+      const preparedFiles = await Promise.all(
+        queued.map((q) => compressImageIfNeeded(q.file))
       );
+      const data = await api.uploadInvoices(preparedFiles, effectiveEngine);
       setResults(data.results || []);
       await onInvoicesAdded();
       const savedCount = (data.results || []).filter((r) => r.status === 'saved').length;
