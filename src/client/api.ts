@@ -1,12 +1,27 @@
 import type {
+  AuthStatus,
   HealthStatus,
   InvoiceRecord,
   N8nStatusResponse,
   N8nTestResult,
 } from './types';
 
+let memoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  memoryAuthToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return memoryAuthToken;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const headers = new Headers(init?.headers);
+  if (memoryAuthToken) {
+    headers.set('Authorization', `Bearer ${memoryAuthToken}`);
+  }
+  const res = await fetch(url, { ...init, headers });
   let data: unknown;
   try {
     data = await res.json();
@@ -35,6 +50,25 @@ export function formatMoney(value: number | null | undefined, currency = 'INR'):
 }
 
 export const api = {
+  getAuthStatus: () => requestJson<AuthStatus>('/api/auth/status'),
+  claimAdmin: (payload: { username: string; password: string }) =>
+    requestJson<{ authenticated: boolean; username: string; token: string; setupRequired: boolean }>(
+      '/api/auth/claim',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  login: (payload: { username: string; password: string }) =>
+    requestJson<{ authenticated: boolean; username: string; token: string; setupRequired: boolean }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
   getHealth: () => requestJson<HealthStatus>('/api/health'),
   getN8nStatus: () => requestJson<N8nStatusResponse>('/api/n8n/status'),
   testN8n: () =>
@@ -51,9 +85,54 @@ export const api = {
   getInvoices: () => requestJson<{ invoices: InvoiceRecord[] }>('/api/invoices'),
   getInvoice: (id: string) =>
     requestJson<InvoiceRecord>(`/api/invoices/${encodeURIComponent(id)}`),
+  createInvoice: (payload: {
+    invoice_number?: string;
+    invoice_date: string;
+    due_date?: string;
+    currency: string;
+    supplier_name: string;
+    supplier_gstin?: string;
+    buyer_name?: string;
+    subtotal?: number | null;
+    tax_amount?: number | null;
+    grand_total: number;
+    payment_status?: string;
+    items?: Array<{
+      name: string;
+      quantity?: number | null;
+      unit?: string | null;
+      unit_price?: number | null;
+      total?: number | null;
+    }>;
+  }) =>
+    requestJson<InvoiceRecord>('/api/invoices', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   updateInvoice: (
     id: string,
-    patch: { payment_status?: string; audit_status?: string; finding_note?: string }
+    patch: {
+      payment_status?: string;
+      audit_status?: string;
+      finding_note?: string;
+      invoice_number?: string;
+      invoice_date?: string;
+      due_date?: string;
+      currency?: string;
+      supplier_name?: string;
+      supplier_gstin?: string | null;
+      subtotal?: number | null;
+      tax_amount?: number | null;
+      grand_total?: number;
+      items?: Array<{
+        name: string;
+        quantity?: number | null;
+        unit?: string | null;
+        unit_price?: number | null;
+        total?: number | null;
+      }>;
+    }
   ) =>
     requestJson<InvoiceRecord>(`/api/invoices/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -92,6 +171,10 @@ export const api = {
     message: string;
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
     engine: 'auto' | 'gemini' | 'n8n';
+    attachment?: {
+      base64: string;
+      filename?: string;
+    };
   }) =>
     requestJson<{
       success: boolean;

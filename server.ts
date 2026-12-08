@@ -9,6 +9,7 @@ import {
   chatWithInvoices,
   extractInvoiceWithGemini,
   isGeminiConfigured,
+  type ChatAttachment,
   type ChatTurn,
 } from './src/ai/gemini.js';
 import { generateDemoReport } from './src/demo/report.js';
@@ -32,6 +33,7 @@ function generateId(): string {
 }
 
 const allowHttp = env('APP_ENV', 'development') === 'development';
+const n8nEnabled = process.env.N8N_ENABLED?.toLowerCase() === 'true';
 const demoMode = process.env.DEMO_MODE
   ? process.env.DEMO_MODE.toLowerCase() === 'true'
   : !process.env.MONGODB_URI;
@@ -206,7 +208,181 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-app.use(express.json({ limit: '256kb' }));
+app.use(express.json({ limit: '15mb' }));
+
+// Session signing key (read from env or generate ephemeral in-memory secret)
+const sessionSecret =
+  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+
+interface ClaimedAdmin {
+  username: string;
+  salt: string;
+  hashHex: string;
+}
+
+let claimedAdmin: ClaimedAdmin | null = null;
+
+function isEnvPasswordConfigured(): boolean {
+  return Boolean((process.env.WORKSPACE_PASSWORD || '').trim());
+}
+
+function isSetupRequired(): boolean {
+  return !isEnvPasswordConfigured() && !claimedAdmin;
+}
+
+function safeEqualText(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function hashPasswordScrypt(password: string, salt: string): string {
+  return crypto.scryptSync(password, salt, 64).toString('hex');
+}
+
+function issueAuthToken(username: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: username,
+      exp: Date.now() + 24 * 60 * 60 * 1000,
+    }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', sessionSecret)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAuthToken(token: string): { username: string } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', sessionSecret)
+    .update(payload)
+    .digest('base64url');
+  if (!safeEqualText(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      sub?: string;
+      exp?: number;
+    };
+    if (!parsed.sub || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
+      return null;
+    }
+    return { username: parsed.sub };
+  } catch {
+    return null;
+  }
+}
+
+function getAuthenticatedUser(req: Request): { username: string } | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return null;
+  const token = header.slice(7).trim();
+  if (!token) return null;
+  return verifyAuthToken(token);
+}
+
+function requireAuth(req: Request, res: Response, next: NextFunction): void {
+  const user = getAuthenticatedUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Sign in to use this feature.' });
+    return;
+  }
+  next();
+}
+
+app.get('/api/auth/status', (req: Request, res: Response) => {
+  const user = getAuthenticatedUser(req);
+  res.json({
+    authenticated: Boolean(user),
+    username: user?.username || null,
+    setupRequired: isSetupRequired(),
+    configuredUsername: (process.env.WORKSPACE_USER || '').trim() || 'owner',
+  });
+});
+
+app.post('/api/auth/claim', (req: Request, res: Response) => {
+  if (!isSetupRequired()) {
+    res.status(409).json({
+      error: 'Workspace passcode is already configured. Please sign in instead.',
+    });
+    return;
+  }
+  const rawUser = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+  const username = rawUser || env('WORKSPACE_USER', 'owner');
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (username.length < 2 || username.length > 64) {
+    res.status(400).json({ error: 'Username must be between 2 and 64 characters.' });
+    return;
+  }
+  if (password.length < 4 || password.length > 128) {
+    res.status(400).json({ error: 'Passcode must be between 4 and 128 characters.' });
+    return;
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hashHex = hashPasswordScrypt(password, salt);
+  claimedAdmin = { username, salt, hashHex };
+  const token = issueAuthToken(username);
+  res.json({
+    authenticated: true,
+    username,
+    token,
+    setupRequired: false,
+  });
+});
+
+app.post('/api/auth/login', (req: Request, res: Response) => {
+  if (isSetupRequired()) {
+    res.status(400).json({
+      error: 'Set your initial workspace passcode first.',
+      setupRequired: true,
+    });
+    return;
+  }
+  const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!username || !password) {
+    res.status(400).json({ error: 'Username and password are required.' });
+    return;
+  }
+
+  if (isEnvPasswordConfigured()) {
+    const expectedUser = (process.env.WORKSPACE_USER || '').trim() || 'owner';
+    const expectedPass = (process.env.WORKSPACE_PASSWORD || '').trim();
+    if (!safeEqualText(username, expectedUser) || !safeEqualText(password, expectedPass)) {
+      res.status(401).json({ error: 'Invalid workspace credentials.' });
+      return;
+    }
+    const token = issueAuthToken(expectedUser);
+    res.json({ authenticated: true, username: expectedUser, token, setupRequired: false });
+    return;
+  }
+
+  if (!claimedAdmin) {
+    res.status(401).json({ error: 'Workspace credentials not configured.' });
+    return;
+  }
+  const candidateHash = hashPasswordScrypt(password, claimedAdmin.salt);
+  if (
+    !safeEqualText(username, claimedAdmin.username) ||
+    !safeEqualText(candidateHash, claimedAdmin.hashHex)
+  ) {
+    res.status(401).json({ error: 'Invalid workspace credentials.' });
+    return;
+  }
+  const token = issueAuthToken(claimedAdmin.username);
+  res.json({
+    authenticated: true,
+    username: claimedAdmin.username,
+    token,
+    setupRequired: false,
+  });
+});
 
 app.get('/api/health', (_req: Request, res: Response) => {
   const n8nInfo = inspectN8nWorkflows(allowHttp);
@@ -216,22 +392,41 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     backend: 'ok',
     database: demoMode ? 'in-memory workspace' : 'connected',
-    n8n: configuredCount > 0 ? `${configuredCount} workflow(s) configured` : 'not configured',
-    ai: geminiReady ? 'gemini-4-hydrogen ready' : 'unconfigured',
+    n8n: n8nEnabled
+      ? configuredCount > 0
+        ? `${configuredCount} workflow(s) configured`
+        : 'not configured'
+      : 'disabled',
+    n8n_enabled: n8nEnabled,
+    ai: geminiReady ? 'gemini-4-hydrogen ready' : 'missing GEMINI_API_KEY',
     gemini_configured: geminiReady,
     mode: demoMode ? 'demo' : 'live',
-    n8n_invoice_configured: Boolean((process.env.N8N_INVOICE_ANALYSIS_WEBHOOK || '').trim()),
-    n8n_chat_configured: Boolean((process.env.N8N_CHAT_WEBHOOK || '').trim()),
-    n8n_email_configured: Boolean((process.env.N8N_EMAIL_FETCH_WEBHOOK || '').trim()),
+    n8n_invoice_configured: n8nEnabled && Boolean((process.env.N8N_INVOICE_ANALYSIS_WEBHOOK || '').trim()),
+    n8n_chat_configured: n8nEnabled && Boolean((process.env.N8N_CHAT_WEBHOOK || '').trim()),
+    n8n_email_configured: n8nEnabled && Boolean((process.env.N8N_EMAIL_FETCH_WEBHOOK || '').trim()),
     max_upload_mb: maxUploadMb,
   });
 });
 
 app.get('/api/n8n/status', (_req: Request, res: Response) => {
+  if (!n8nEnabled) {
+    res.json({
+      baseUrlConfigured: false,
+      secretConfigured: false,
+      apiKeyConfigured: false,
+      workflows: [],
+      disabled: true,
+    });
+    return;
+  }
   res.json(inspectN8nWorkflows(allowHttp));
 });
 
 app.post('/api/n8n/test', async (_req: Request, res: Response) => {
+  if (!n8nEnabled) {
+    res.status(400).json({ error: 'n8n integration is currently disabled.' });
+    return;
+  }
   const result = await testN8nConnectivity(allowHttp);
   res.json(result);
 });
@@ -263,13 +458,127 @@ app.get('/api/invoices/:id', (req: Request, res: Response) => {
   res.json(found);
 });
 
-app.patch('/api/invoices/:id', (req: Request, res: Response) => {
-  const found = workspaceInvoices.find((inv) => inv.id === req.params.id);
-  if (!found) {
+app.post('/api/invoices', requireAuth, (req: Request, res: Response) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const invoiceNumber =
+    typeof body.invoice_number === 'string' && body.invoice_number.trim()
+      ? body.invoice_number.trim()
+      : `INV-${generateId().slice(0, 6).toUpperCase()}`;
+  const supplierName =
+    typeof body.supplier_name === 'string' && body.supplier_name.trim()
+      ? body.supplier_name.trim()
+      : '';
+  if (!supplierName) {
+    res.status(400).json({ error: 'Supplier name is required' });
+    return;
+  }
+
+  const rawDate = typeof body.invoice_date === 'string' ? body.invoice_date.trim() : '';
+  const invoiceDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+    ? rawDate
+    : new Date().toISOString().slice(0, 10);
+  const currency =
+    typeof body.currency === 'string' && /^[A-Z]{3}$/.test(body.currency.trim())
+      ? body.currency.trim()
+      : 'INR';
+  const grandTotal = Number(body.grand_total);
+  if (!Number.isFinite(grandTotal) || grandTotal < 0) {
+    res.status(400).json({ error: 'Valid grand total is required' });
+    return;
+  }
+
+  const subtotal =
+    body.subtotal != null && body.subtotal !== '' && Number.isFinite(Number(body.subtotal))
+      ? Number(body.subtotal)
+      : null;
+  const taxAmount =
+    body.tax_amount != null && body.tax_amount !== '' && Number.isFinite(Number(body.tax_amount))
+      ? Number(body.tax_amount)
+      : null;
+  const paymentStatus =
+    typeof body.payment_status === 'string' &&
+    ['paid', 'pending', 'unknown'].includes(body.payment_status)
+      ? body.payment_status
+      : 'pending';
+
+  const items = Array.isArray(body.items)
+    ? body.items
+        .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+        .map((it) => ({
+          name: String(it.name || 'Line item').trim() || 'Line item',
+          quantity:
+            it.quantity != null && Number.isFinite(Number(it.quantity))
+              ? Number(it.quantity)
+              : null,
+          unit: typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : null,
+          unit_price:
+            it.unit_price != null && Number.isFinite(Number(it.unit_price))
+              ? Number(it.unit_price)
+              : null,
+          total:
+            it.total != null && Number.isFinite(Number(it.total)) ? Number(it.total) : null,
+        }))
+    : [];
+
+  const newId = `inv-${generateId().slice(0, 10)}`;
+  const record = enrichAuditChecks({
+    id: newId,
+    invoice_number: invoiceNumber,
+    invoice_date: invoiceDate,
+    due_date:
+      typeof body.due_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.due_date.trim())
+        ? body.due_date.trim()
+        : undefined,
+    currency,
+    invoice_type: 'purchase',
+    source: 'manual',
+    supplier: {
+      name: supplierName,
+      gstin:
+        typeof body.supplier_gstin === 'string' && body.supplier_gstin.trim()
+          ? body.supplier_gstin.trim()
+          : null,
+    },
+    buyer: {
+      name:
+        typeof body.buyer_name === 'string' && body.buyer_name.trim()
+          ? body.buyer_name.trim()
+          : null,
+    },
+    items,
+    financials: {
+      subtotal,
+      discount: null,
+      taxable_amount: subtotal,
+      tax_amount: taxAmount,
+      cgst: null,
+      sgst: null,
+      igst: null,
+      grand_total: grandTotal,
+    },
+    payment: { status: paymentStatus },
+    audit: {
+      status: 'verified',
+      findings: [],
+      potential_loss: 0,
+    },
+    missing_fields: [],
+    synthetic: false,
+  });
+
+  workspaceInvoices.unshift(record);
+  res.status(201).json(record);
+});
+
+app.patch('/api/invoices/:id', requireAuth, (req: Request, res: Response) => {
+  const idx = workspaceInvoices.findIndex((inv) => inv.id === req.params.id);
+  if (idx === -1) {
     res.status(404).json({ error: 'Invoice not found' });
     return;
   }
-  const { payment_status, audit_status, finding_note } = req.body || {};
+  const found = workspaceInvoices[idx];
+  const body = (req.body || {}) as Record<string, unknown>;
+  const { payment_status, audit_status, finding_note } = body;
 
   if (typeof payment_status === 'string') {
     if (!['paid', 'pending', 'unknown'].includes(payment_status)) {
@@ -297,10 +606,93 @@ app.patch('/api/invoices/:id', (req: Request, res: Response) => {
     };
   }
 
-  res.json(found);
+  let detailsEdited = false;
+  if (typeof body.invoice_number === 'string' && body.invoice_number.trim()) {
+    found.invoice_number = body.invoice_number.trim();
+    detailsEdited = true;
+  }
+  if (typeof body.invoice_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.invoice_date.trim())) {
+    found.invoice_date = body.invoice_date.trim();
+    detailsEdited = true;
+  }
+  if (typeof body.due_date === 'string') {
+    found.due_date = /^\d{4}-\d{2}-\d{2}$/.test(body.due_date.trim())
+      ? body.due_date.trim()
+      : undefined;
+  }
+  if (typeof body.currency === 'string' && /^[A-Z]{3}$/.test(body.currency.trim())) {
+    found.currency = body.currency.trim();
+  }
+  if (typeof body.supplier_name === 'string' && body.supplier_name.trim()) {
+    found.supplier = { ...found.supplier, name: body.supplier_name.trim() };
+    detailsEdited = true;
+  }
+  if (body.supplier_gstin !== undefined) {
+    found.supplier = {
+      ...found.supplier,
+      gstin:
+        typeof body.supplier_gstin === 'string' && body.supplier_gstin.trim()
+          ? body.supplier_gstin.trim()
+          : null,
+    };
+  }
+  if (body.grand_total !== undefined && Number.isFinite(Number(body.grand_total))) {
+    found.financials = {
+      ...found.financials,
+      grand_total: Number(body.grand_total),
+    };
+    detailsEdited = true;
+  }
+  if (body.subtotal !== undefined) {
+    found.financials = {
+      ...found.financials,
+      subtotal:
+        body.subtotal === null || body.subtotal === ''
+          ? null
+          : Number.isFinite(Number(body.subtotal))
+            ? Number(body.subtotal)
+            : found.financials.subtotal,
+    };
+    detailsEdited = true;
+  }
+  if (body.tax_amount !== undefined) {
+    found.financials = {
+      ...found.financials,
+      tax_amount:
+        body.tax_amount === null || body.tax_amount === ''
+          ? null
+          : Number.isFinite(Number(body.tax_amount))
+            ? Number(body.tax_amount)
+            : found.financials.tax_amount,
+    };
+    detailsEdited = true;
+  }
+  if (Array.isArray(body.items)) {
+    found.items = body.items
+      .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+      .map((it) => ({
+        name: String(it.name || 'Line item').trim() || 'Line item',
+        quantity:
+          it.quantity != null && Number.isFinite(Number(it.quantity))
+            ? Number(it.quantity)
+            : null,
+        unit: typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : null,
+        unit_price:
+          it.unit_price != null && Number.isFinite(Number(it.unit_price))
+            ? Number(it.unit_price)
+            : null,
+        total: it.total != null && Number.isFinite(Number(it.total)) ? Number(it.total) : null,
+      }));
+  }
+
+  if (detailsEdited && typeof audit_status !== 'string') {
+    workspaceInvoices[idx] = enrichAuditChecks(found);
+  }
+
+  res.json(workspaceInvoices[idx]);
 });
 
-app.delete('/api/invoices/:id', (req: Request, res: Response) => {
+app.delete('/api/invoices/:id', requireAuth, (req: Request, res: Response) => {
   const idx = workspaceInvoices.findIndex((inv) => inv.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: 'Invoice not found' });
@@ -413,8 +805,9 @@ async function handleInvoiceUpload(req: Request, res: Response): Promise<void> {
         uploadedFiles.length > 1 && n8nBulkUrl ? n8nBulkUrl : n8nInvoiceUrl;
 
       const useN8n =
-        requestedEngine === 'n8n' ||
-        (requestedEngine === 'auto' && Boolean(targetWebhook));
+        n8nEnabled &&
+        (requestedEngine === 'n8n' ||
+          (requestedEngine === 'auto' && Boolean(targetWebhook)));
 
       const requestId = generateId();
       let rawEnvelope: unknown;
@@ -517,14 +910,20 @@ const uploadRoute = (req: Request, res: Response) => {
   });
 };
 
-app.post('/api/invoices/upload', uploadRoute);
-app.post('/api/invoices/bulk-upload', uploadRoute);
+app.post('/api/invoices/upload', requireAuth, uploadRoute);
+app.post('/api/invoices/bulk-upload', requireAuth, uploadRoute);
 
 app.get('/api/email-history', (_req: Request, res: Response) => {
   res.json({ history: emailSyncHistory });
 });
 
 app.post('/api/invoices/sync-email', async (req: Request, res: Response) => {
+  if (!n8nEnabled) {
+    res.status(400).json({
+      error: 'Email automation via n8n is currently turned off.',
+    });
+    return;
+  }
   const emailWebhook = (process.env.N8N_EMAIL_FETCH_WEBHOOK || '').trim();
   if (!emailWebhook) {
     res.status(503).json({
@@ -599,10 +998,42 @@ app.post('/api/invoices/sync-email', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/chat', async (req: Request, res: Response) => {
-  const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+app.post('/api/chat', requireAuth, async (req: Request, res: Response) => {
+  const rawMsg = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  const rawAttachment = req.body?.attachment as
+    | { base64?: string; filename?: string }
+    | undefined;
+
+  let chatAttachment: ChatAttachment | undefined;
+  if (rawAttachment && typeof rawAttachment.base64 === 'string' && rawAttachment.base64.trim()) {
+    const cleanedBase64 = rawAttachment.base64.replace(/^data:[^;]+;base64,/, '').trim();
+    const buf = Buffer.from(cleanedBase64, 'base64');
+    if (buf.length > maxUploadMb * 1024 * 1024) {
+      res.status(400).json({ error: `Attachment exceeds ${maxUploadMb} MB limit` });
+      return;
+    }
+    try {
+      const validatedMime = validateDocument(buf);
+      chatAttachment = {
+        mimeType: validatedMime,
+        dataBase64: buf.toString('base64'),
+        filename: typeof rawAttachment.filename === 'string' ? rawAttachment.filename : undefined,
+      };
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unsupported attachment format',
+      });
+      return;
+    }
+  }
+
+  const message =
+    rawMsg ||
+    (chatAttachment
+      ? 'Analyze this invoice photo, extract key totals and line items, and check for any discrepancies.'
+      : '');
   if (!message) {
-    res.status(400).json({ error: 'Message is required' });
+    res.status(400).json({ error: 'Message or invoice photo is required' });
     return;
   }
 
@@ -615,11 +1046,13 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     : [];
 
   const requestedEngine =
-    typeof req.body?.engine === 'string' ? req.body.engine : 'auto';
+    typeof req.body?.engine === 'string' ? req.body.engine : 'gemini';
   const n8nChatUrl = (process.env.N8N_CHAT_WEBHOOK || '').trim();
   const useN8n =
-    requestedEngine === 'n8n' ||
-    (requestedEngine === 'auto' && Boolean(n8nChatUrl));
+    n8nEnabled &&
+    !chatAttachment &&
+    (requestedEngine === 'n8n' ||
+      (requestedEngine === 'auto' && Boolean(n8nChatUrl)));
 
   try {
     if (useN8n) {
@@ -663,7 +1096,12 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       }
     }
 
-    const aiReply = await chatWithInvoices(message, history, workspaceInvoices);
+    const aiReply = await chatWithInvoices(
+      message,
+      history,
+      workspaceInvoices,
+      chatAttachment
+    );
     res.json({
       success: true,
       engine: 'gemini',
@@ -677,12 +1115,12 @@ app.post('/api/chat', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/suppliers/analyse', async (req: Request, res: Response) => {
+app.post('/api/suppliers/analyse', requireAuth, async (req: Request, res: Response) => {
   const n8nSupplierUrl = (process.env.N8N_SUPPLIER_ANALYSIS_WEBHOOK || '').trim();
   const product = typeof req.body?.product === 'string' ? req.body.product.trim() : '';
 
   try {
-    if (n8nSupplierUrl) {
+    if (n8nEnabled && n8nSupplierUrl) {
       try {
         const requestId = generateId();
         const raw = (await postJsonToN8n(
@@ -711,21 +1149,11 @@ app.post('/api/suppliers/analyse', async (req: Request, res: Response) => {
       }
     }
 
-    if (isGeminiConfigured()) {
-      const analysis = await analyseSuppliersWithGemini(workspaceInvoices);
-      res.json({
-        success: true,
-        engine: 'gemini',
-        message: analysis,
-      });
-      return;
-    }
-
+    const analysis = await analyseSuppliersWithGemini(workspaceInvoices);
     res.json({
       success: true,
-      engine: 'deterministic',
-      message:
-        'Price comparisons require matching specifications, units, and tax treatment. Configure GEMINI_API_KEY or N8N_SUPPLIER_ANALYSIS_WEBHOOK for AI supplier spend analysis.',
+      engine: 'gemini',
+      message: analysis,
     });
   } catch (err) {
     res.status(502).json({
@@ -739,7 +1167,7 @@ app.post('/api/reports/generate', async (req: Request, res: Response) => {
 
   try {
     const report = generateDemoReport(workspaceInvoices, req.body || {});
-    if (n8nReportUrl && req.body?.use_n8n === true) {
+    if (n8nEnabled && n8nReportUrl && req.body?.use_n8n === true) {
       const requestId = generateId();
       const raw = (await postJsonToN8n(
         n8nReportUrl,

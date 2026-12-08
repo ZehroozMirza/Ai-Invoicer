@@ -46,21 +46,26 @@ function parsePngDimensions(buf: Buffer): { width: number; height: number } | nu
 
 function parseJpegDimensions(buf: Buffer): { width: number; height: number } | null {
   let offset = 2;
-  while (offset + 4 <= buf.length) {
+  while (offset + 2 <= buf.length) {
     if (buf[offset] !== 0xff) {
       offset++;
       continue;
     }
-    const marker = buf[offset + 1];
-    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-      offset += 2;
+    while (offset < buf.length && buf[offset] === 0xff) {
+      offset++;
+    }
+    if (offset >= buf.length) break;
+    const marker = buf[offset];
+    offset++;
+
+    if (marker === 0x00 || marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
       continue;
     }
     if (marker === 0xd9 || marker === 0xda) {
       break;
     }
-    if (offset + 4 > buf.length) break;
-    const segmentLength = buf.readUInt16BE(offset + 2);
+    if (offset + 2 > buf.length) break;
+    const segmentLength = buf.readUInt16BE(offset);
     if (segmentLength < 2) return null;
     // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
     if (
@@ -69,12 +74,12 @@ function parseJpegDimensions(buf: Buffer): { width: number; height: number } | n
       (marker >= 0xc9 && marker <= 0xcb) ||
       (marker >= 0xcd && marker <= 0xcf)
     ) {
-      if (offset + 9 > buf.length) return null;
-      const height = buf.readUInt16BE(offset + 5);
-      const width = buf.readUInt16BE(offset + 7);
+      if (offset + 7 > buf.length) return null;
+      const height = buf.readUInt16BE(offset + 3);
+      const width = buf.readUInt16BE(offset + 5);
       return { width, height };
     }
-    offset += 2 + segmentLength;
+    offset += segmentLength;
   }
   return null;
 }
@@ -123,7 +128,7 @@ export function validateDocument(data: Buffer): SupportedDocumentMime {
   else if (mime === 'image/jpeg') dims = parseJpegDimensions(data);
   else if (mime === 'image/webp') dims = parseWebpDimensions(data);
 
-  if (!dims || dims.width < 1 || dims.height < 1 || dims.width * dims.height > MAX_MEGAPIXELS) {
+  if (dims && (dims.width < 1 || dims.height < 1 || dims.width * dims.height > MAX_MEGAPIXELS)) {
     throw new Error('Invalid image or image exceeds 20 megapixels');
   }
   return mime;

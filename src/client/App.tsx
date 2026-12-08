@@ -12,9 +12,18 @@ import {
   Menu,
   X,
   Sparkles,
+  LogIn,
+  LogOut,
+  ShieldCheck,
 } from 'lucide-react';
-import { api } from './api';
-import type { ChatMessage, HealthStatus, InvoiceRecord, WorkspaceView } from './types';
+import { api, setAuthToken } from './api';
+import type {
+  AuthStatus,
+  ChatMessage,
+  HealthStatus,
+  InvoiceRecord,
+  WorkspaceView,
+} from './types';
 import { LandingPage } from './components/LandingPage';
 import { DashboardView } from './components/DashboardView';
 import { InvoicesView } from './components/InvoicesView';
@@ -26,6 +35,7 @@ import { SuppliersView } from './components/SuppliersView';
 import { AuditView } from './components/AuditView';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
+import { AuthModal } from './components/AuthModal';
 
 const NAV_ITEMS: Array<{
   id: WorkspaceView;
@@ -73,6 +83,8 @@ export function App() {
   );
 
   const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -105,9 +117,14 @@ export function App() {
 
   const refreshData = useCallback(async () => {
     try {
-      const [h, inv] = await Promise.all([api.getHealth(), api.getInvoices()]);
+      const [h, inv, auth] = await Promise.all([
+        api.getHealth(),
+        api.getInvoices(),
+        api.getAuthStatus(),
+      ]);
       setHealth(h);
       setInvoices(inv.invoices || []);
+      setAuthStatus(auth);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not load workspace');
     } finally {
@@ -118,6 +135,21 @@ export function App() {
   useEffect(() => {
     void refreshData();
   }, [refreshData]);
+
+  function handleSignOut() {
+    setAuthToken(null);
+    setAuthStatus((prev) =>
+      prev
+        ? { ...prev, authenticated: false, username: null }
+        : {
+            authenticated: false,
+            username: null,
+            setupRequired: false,
+            configuredUsername: 'owner',
+          }
+    );
+    showToast('Signed out · Viewing workspace preview');
+  }
 
   useEffect(() => {
     const onHash = () => {
@@ -155,7 +187,16 @@ export function App() {
     return <LandingPage onOpenWorkspace={openFromLanding} />;
   }
 
-  const activeNav = NAV_ITEMS.find((n) => n.id === view);
+  const n8nEnabled = Boolean(health?.n8n_enabled);
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) => n8nEnabled || item.id !== 'email'
+  ).map((item) =>
+    !n8nEnabled && item.id === 'settings'
+      ? { ...item, label: 'AI & workspace' }
+      : item
+  );
+
+  const activeNav = visibleNavItems.find((n) => n.id === view);
   const currentTitle =
     view === 'detail' ? 'Invoice report' : activeNav?.label || 'Overview';
   const selectedInvoice = selectedInvoiceId
@@ -205,7 +246,7 @@ export function App() {
           <div>
             <p className="px-3 mb-2 text-xs font-semibold text-slate-500">Workspace</p>
             <div className="space-y-1">
-              {NAV_ITEMS.filter((i) => i.group === 'workspace').map(
+              {visibleNavItems.filter((i) => i.group === 'workspace').map(
                 ({ id, label, Icon }) => {
                   const active = view === id || (view === 'detail' && id === 'invoices');
                   return (
@@ -236,7 +277,7 @@ export function App() {
           <div>
             <p className="px-3 mb-2 text-xs font-semibold text-slate-500">Intelligence</p>
             <div className="space-y-1">
-              {NAV_ITEMS.filter((i) => i.group === 'intelligence').map(
+              {visibleNavItems.filter((i) => i.group === 'intelligence').map(
                 ({ id, label, Icon }) => {
                   const active = view === id;
                   return (
@@ -272,12 +313,37 @@ export function App() {
           </div>
         </nav>
 
-        <div className="p-4 border-t border-slate-800 text-xs text-slate-400">
-          <p className="font-medium text-slate-200 truncate">Business Workspace</p>
-          <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-            {health?.mode === 'live' ? 'Live workspace' : 'Interactive workspace'} ·{' '}
-            {invoices.length} invoices
-          </p>
+        <div className="p-4 border-t border-slate-800 text-xs text-slate-400 space-y-2">
+          <div>
+            <p className="font-medium text-slate-200 truncate">
+              {authStatus?.authenticated
+                ? `Signed in · ${authStatus.username}`
+                : 'Preview Mode (Mock Data)'}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+              {invoices.length} invoices ·{' '}
+              {authStatus?.authenticated ? 'Full access' : 'Read-only preview'}
+            </p>
+          </div>
+          {!authStatus?.authenticated ? (
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-md transition-colors"
+            >
+              <LogIn className="w-3 h-3" aria-hidden="true" />
+              <span>Sign in to upload &amp; edit</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors"
+            >
+              <LogOut className="w-3 h-3" aria-hidden="true" />
+              <span>Sign out</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -302,7 +368,30 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {authStatus?.authenticated ? (
+              <button
+                type="button"
+                onClick={handleSignOut}
+                title="Sign out"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                <span className="hidden sm:inline">{authStatus.username}</span>
+                <span className="text-slate-400 hidden sm:inline">·</span>
+                <span>Sign out</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                <span>Sign in</span>
+              </button>
+            )}
+
             {view !== 'chat' && (
               <button
                 type="button"
@@ -335,6 +424,7 @@ export function App() {
               {view === 'dashboard' && (
                 <DashboardView
                   invoices={invoices}
+                  n8nEnabled={n8nEnabled}
                   onNavigate={navigate}
                   onOpenInvoice={openInvoice}
                 />
@@ -342,13 +432,19 @@ export function App() {
               {view === 'invoices' && (
                 <InvoicesView
                   invoices={invoices}
+                  authenticated={Boolean(authStatus?.authenticated)}
+                  onRequireAuth={() => setAuthModalOpen(true)}
                   onNavigate={navigate}
                   onOpenInvoice={openInvoice}
+                  onCreated={(created) => setInvoices((prev) => [created, ...prev])}
+                  onToast={showToast}
                 />
               )}
               {view === 'detail' && selectedInvoice && (
                 <InvoiceDetailView
                   invoice={selectedInvoice}
+                  authenticated={Boolean(authStatus?.authenticated)}
+                  onRequireAuth={() => setAuthModalOpen(true)}
                   onBack={() => navigate('invoices')}
                   onUpdated={(updated) =>
                     setInvoices((prev) =>
@@ -379,6 +475,8 @@ export function App() {
               {view === 'upload' && (
                 <UploadView
                   health={health}
+                  authenticated={Boolean(authStatus?.authenticated)}
+                  onRequireAuth={() => setAuthModalOpen(true)}
                   onInvoicesAdded={refreshData}
                   onOpenInvoice={openInvoice}
                   onToast={showToast}
@@ -405,16 +503,25 @@ export function App() {
                     messages={chatMessages}
                     setMessages={setChatMessages}
                     health={health}
+                    authenticated={Boolean(authStatus?.authenticated)}
+                    onRequireAuth={() => setAuthModalOpen(true)}
                     onOpenInvoice={openInvoice}
                   />
                 </div>
               )}
               {view === 'suppliers' && (
-                <SuppliersView invoices={invoices} onToast={showToast} />
+                <SuppliersView
+                  invoices={invoices}
+                  authenticated={Boolean(authStatus?.authenticated)}
+                  onRequireAuth={() => setAuthModalOpen(true)}
+                  onToast={showToast}
+                />
               )}
               {view === 'audit' && (
                 <AuditView
                   invoices={invoices}
+                  authenticated={Boolean(authStatus?.authenticated)}
+                  onRequireAuth={() => setAuthModalOpen(true)}
                   onOpenInvoice={openInvoice}
                   onUpdated={(updated) =>
                     setInvoices((prev) =>
@@ -464,6 +571,8 @@ export function App() {
                 messages={chatMessages}
                 setMessages={setChatMessages}
                 health={health}
+                authenticated={Boolean(authStatus?.authenticated)}
+                onRequireAuth={() => setAuthModalOpen(true)}
                 onOpenInvoice={openInvoice}
                 compact
               />
@@ -471,6 +580,14 @@ export function App() {
           </div>
         </div>
       )}
+
+      <AuthModal
+        open={authModalOpen}
+        authStatus={authStatus}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={(next) => setAuthStatus(next)}
+        onToast={showToast}
+      />
 
       {/* Toast */}
       {toastMsg && (

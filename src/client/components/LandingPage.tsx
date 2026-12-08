@@ -73,9 +73,9 @@ export function LandingPage({ onOpenWorkspace }: LandingPageProps) {
               Turn every supplier invoice into verified financial intelligence.
             </h1>
             <p className="text-base text-slate-600 leading-relaxed max-w-xl mb-8">
-              Upload PDFs or photographs, extract structured line items through n8n webhooks or
-              built-in Gemini AI, verify calculations before payment, and query your entire
-              invoice ledger in plain language.
+              Upload PDFs or snap invoice photos, extract structured line items with Gemini AI,
+              verify tax calculations before payment, and query your entire invoice ledger in plain
+              language.
             </p>
             <div className="flex flex-wrap items-center gap-4">
               <button
@@ -142,14 +142,14 @@ export function LandingPage({ onOpenWorkspace }: LandingPageProps) {
           </div>
           <div className="p-6">
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-medium text-slate-500">Extraction engines</span>
+              <span className="text-xs font-medium text-slate-500">Vision OCR engine</span>
               <Workflow className="w-4 h-4 text-emerald-600" aria-hidden="true" />
             </div>
             <p className="font-display text-xl font-bold text-slate-950">
-              n8n + Gemini AI
+              Gemini AI Vision
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Dual routing with contract validation
+              Photo &amp; PDF line-item extraction
             </p>
           </div>
           <div className="p-6">
@@ -203,11 +203,11 @@ export function LandingPage({ onOpenWorkspace }: LandingPageProps) {
                 </div>
                 <div className="border-t border-slate-800 pt-4">
                   <h3 className="font-display text-base font-semibold text-white">
-                    02. n8n webhook orchestration or Gemini multimodal OCR
+                    02. Gemini multimodal photo &amp; PDF extraction
                   </h3>
                   <p className="text-sm text-slate-400 mt-1 leading-relaxed">
-                    Connect your self-hosted n8n workflows with signed headers and request-ID
-                    verification, or analyse documents directly using built-in Gemini AI.
+                    Capture camera photos or upload scanned documents to extract suppliers, dates,
+                    GST components, and line items with schema validation.
                   </p>
                 </div>
                 <div className="border-t border-slate-800 pt-4">

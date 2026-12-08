@@ -7,6 +7,7 @@ import {
   Receipt,
   Upload,
   Mail,
+  Sparkles,
 } from 'lucide-react';
 import { formatMoney } from '../api';
 import type { InvoiceRecord, WorkspaceView } from '../types';
@@ -14,6 +15,7 @@ import { StatusTag } from './StatusTag';
 
 interface DashboardViewProps {
   invoices: InvoiceRecord[];
+  n8nEnabled?: boolean;
   onNavigate: (view: WorkspaceView) => void;
   onOpenInvoice: (id: string) => void;
 }
@@ -22,6 +24,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 
 export function DashboardView({
   invoices,
+  n8nEnabled = false,
   onNavigate,
   onOpenInvoice,
 }: DashboardViewProps) {
@@ -128,21 +131,32 @@ export function DashboardView({
               ))}
             </div>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigate('email')}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Sync Email</span>
-          </button>
+          {n8nEnabled ? (
+            <button
+              type="button"
+              onClick={() => onNavigate('email')}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Sync Email</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onNavigate('chat')}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+              <span>AI Assistant</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onNavigate('upload')}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Upload Invoice</span>
+            <span>Upload Photo / PDF</span>
           </button>
         </div>
       </div>

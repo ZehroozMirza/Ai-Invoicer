@@ -5,10 +5,17 @@ import type { InvoiceRecord } from '../types';
 
 interface SuppliersViewProps {
   invoices: InvoiceRecord[];
+  authenticated: boolean;
+  onRequireAuth: () => void;
   onToast: (msg: string) => void;
 }
 
-export function SuppliersView({ invoices, onToast }: SuppliersViewProps) {
+export function SuppliersView({
+  invoices,
+  authenticated,
+  onRequireAuth,
+  onToast,
+}: SuppliersViewProps) {
   const [analysing, setAnalysing] = useState(false);
   const [analysisText, setAnalysisText] = useState<string | null>(null);
   const [analysisEngine, setAnalysisEngine] = useState<string | null>(null);
@@ -41,6 +48,10 @@ export function SuppliersView({ invoices, onToast }: SuppliersViewProps) {
   const grandTotal = suppliers.reduce((s, r) => s + r.total, 0) || 1;
 
   async function runAnalysis() {
+    if (!authenticated) {
+      onRequireAuth();
+      return;
+    }
     setAnalysing(true);
     try {
       const res = await api.analyseSuppliers();

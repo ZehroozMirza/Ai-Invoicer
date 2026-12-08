@@ -51,6 +51,7 @@ export interface HealthStatus {
   backend: string;
   database: string;
   n8n: string;
+  n8n_enabled: boolean;
   ai: string;
   gemini_configured: boolean;
   mode: string;
@@ -58,6 +59,13 @@ export interface HealthStatus {
   n8n_chat_configured: boolean;
   n8n_email_configured: boolean;
   max_upload_mb: number;
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  username: string | null;
+  setupRequired: boolean;
+  configuredUsername: string;
 }
 
 export interface N8nWorkflowStatus {
@@ -90,6 +98,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   engine?: string;
+  attachmentPreviewUrl?: string;
+  attachmentName?: string;
   sources?: Array<{
     invoice_id: string;
     invoice_number: string;

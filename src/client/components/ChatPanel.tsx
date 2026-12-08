@@ -1,5 +1,5 @@
-import { useState, useRef, useEffect, type FormEvent } from 'react';
-import { Send, RotateCcw, FileText, Sparkles, Workflow } from 'lucide-react';
+import { useState, useRef, useEffect, type FormEvent, type ChangeEvent } from 'react';
+import { Send, RotateCcw, FileText, Sparkles, ImagePlus, X } from 'lucide-react';
 import { api } from '../api';
 import type { ChatMessage, HealthStatus } from '../types';
 
@@ -7,6 +7,8 @@ interface ChatPanelProps {
   messages: ChatMessage[];
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
   health: HealthStatus | null;
+  authenticated: boolean;
+  onRequireAuth: () => void;
   onOpenInvoice: (id: string) => void;
   compact?: boolean;
 }
@@ -20,32 +22,73 @@ const STARTER_QUESTIONS = [
   'List all pending or unpaid invoices.',
 ];
 
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read selected image'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function ChatPanel({
   messages,
   setMessages,
   health,
+  authenticated,
+  onRequireAuth,
   onOpenInvoice,
   compact = false,
 }: ChatPanelProps) {
+  const n8nEnabled = Boolean(health?.n8n_enabled);
   const [input, setInput] = useState('');
-  const [engine, setEngine] = useState<'auto' | 'gemini' | 'n8n'>('auto');
+  const [engine, setEngine] = useState<'auto' | 'gemini' | 'n8n'>('gemini');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [attachedPhoto, setAttachedPhoto] = useState<{
+    name: string;
+    dataUrl: string;
+  } | null>(null);
+
   const bottomRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
 
+  async function handlePhotoSelected(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setAttachedPhoto({ name: file.name, dataUrl });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not attach image');
+    }
+  }
+
   async function sendQuestion(text: string) {
     const trimmed = text.trim();
-    if (!trimmed || loading) return;
+    const currentPhoto = attachedPhoto;
+    if ((!trimmed && !currentPhoto) || loading) return;
+    if (!authenticated) {
+      onRequireAuth();
+      return;
+    }
+
+    const displayPrompt =
+      trimmed || `Analyze attached invoice photo (${currentPhoto?.name || 'image'})`;
 
     setError(null);
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
-      content: trimmed,
+      content: displayPrompt,
+      attachmentPreviewUrl: currentPhoto?.dataUrl,
+      attachmentName: currentPhoto?.name,
     };
 
     const historyPayload = messages.map((m) => ({
@@ -55,13 +98,20 @@ export function ChatPanel({
 
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
+    setAttachedPhoto(null);
     setLoading(true);
 
     try {
       const reply = await api.chat({
         message: trimmed,
         history: historyPayload,
-        engine,
+        engine: n8nEnabled ? engine : 'gemini',
+        attachment: currentPhoto
+          ? {
+              base64: currentPhoto.dataUrl,
+              filename: currentPhoto.name,
+            }
+          : undefined,
       });
 
       const assistantMsg: ChatMessage = {
@@ -96,12 +146,13 @@ export function ChatPanel({
 
   function handleReset() {
     setError(null);
+    setAttachedPhoto(null);
     setMessages([
       {
         id: 'welcome',
         role: 'assistant',
         content:
-          'Ask anything about your workspace invoices—total spend, GST breakdown, duplicate invoice numbers, supplier comparisons, or flagged discrepancies.',
+          'Ask anything about your workspace invoices—or attach an invoice photo to check totals, GST breakdown, duplicates, or line-item discrepancies.',
         suggested_questions: STARTER_QUESTIONS.slice(0, 3),
       },
     ]);
@@ -132,32 +183,39 @@ export function ChatPanel({
         <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-slate-600">
             <Sparkles className="w-4 h-4 text-emerald-600" aria-hidden="true" />
-            <span className="font-medium text-slate-900">
-              {health?.n8n_chat_configured && engine !== 'gemini'
-                ? 'n8n Workflow + Gemini AI'
-                : 'Gemini AI'}
-            </span>
+            <span className="font-medium text-slate-900">Gemini AI</span>
             <span aria-hidden="true">·</span>
-            <span>Grounded on active workspace</span>
+            <span>Grounded on active workspace + photo vision</span>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="inline-flex items-center p-0.5 bg-slate-200/70 rounded-lg text-xs">
-              {(['auto', 'gemini', 'n8n'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setEngine(mode)}
-                  className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
-                    engine === mode
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {mode === 'auto' ? 'Auto' : mode === 'gemini' ? 'Gemini AI' : 'n8n'}
-                </button>
-              ))}
-            </div>
+            {!authenticated && (
+              <button
+                type="button"
+                onClick={onRequireAuth}
+                className="px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap"
+              >
+                Sign in to chat
+              </button>
+            )}
+            {n8nEnabled && (
+              <div className="inline-flex items-center p-0.5 bg-slate-200/70 rounded-lg text-xs">
+                {(['gemini', 'auto', 'n8n'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setEngine(mode)}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
+                      engine === mode
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {mode === 'auto' ? 'Auto' : mode === 'gemini' ? 'Gemini AI' : 'n8n'}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <button
               type="button"
@@ -187,6 +245,23 @@ export function ChatPanel({
                     : 'bg-slate-100 text-slate-800 border border-slate-200/70'
                 }`}
               >
+                {msg.attachmentPreviewUrl && (
+                  <div className="mb-2.5">
+                    {msg.attachmentPreviewUrl.startsWith('data:image/') ? (
+                      <img
+                        src={msg.attachmentPreviewUrl}
+                        alt={msg.attachmentName || 'Attached invoice photo'}
+                        className="max-h-44 rounded-lg border border-white/20 object-contain bg-black/20"
+                      />
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5 text-xs bg-white/10 px-2.5 py-1.5 rounded-md">
+                        <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{msg.attachmentName || 'Attached document'}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {msg.content}
 
                 {msg.sources && msg.sources.length > 0 && (
@@ -210,12 +285,8 @@ export function ChatPanel({
 
               {msg.role === 'assistant' && msg.engine && (
                 <span className="mt-1 text-[11px] text-slate-400 flex items-center gap-1">
-                  {msg.engine === 'n8n' ? (
-                    <Workflow className="w-3 h-3" aria-hidden="true" />
-                  ) : (
-                    <Sparkles className="w-3 h-3" aria-hidden="true" />
-                  )}
-                  <span>Answered via {msg.engine === 'n8n' ? 'n8n webhook' : 'Gemini AI'}</span>
+                  <Sparkles className="w-3 h-3" aria-hidden="true" />
+                  <span>Answered via Gemini AI</span>
                 </span>
               )}
             </div>
@@ -224,7 +295,7 @@ export function ChatPanel({
           {loading && (
             <div className="flex items-start">
               <div className="bg-slate-100 border border-slate-200/70 rounded-xl px-4 py-3 text-sm text-slate-500">
-                Analysing workspace records…
+                Analysing with Gemini AI…
               </div>
             </div>
           )}
@@ -255,23 +326,73 @@ export function ChatPanel({
           </div>
         )}
 
+        {/* Attached Photo Preview Bar */}
+        {attachedPhoto && (
+          <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {attachedPhoto.dataUrl.startsWith('data:image/') ? (
+                <img
+                  src={attachedPhoto.dataUrl}
+                  alt={attachedPhoto.name}
+                  className="w-9 h-9 rounded object-cover border border-slate-200 shrink-0"
+                />
+              ) : (
+                <FileText className="w-5 h-5 text-slate-500 shrink-0" aria-hidden="true" />
+              )}
+              <span className="text-xs font-medium text-slate-800 truncate">
+                {attachedPhoto.name}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAttachedPhoto(null)}
+              className="p-1 text-slate-500 hover:text-slate-900 rounded"
+              aria-label="Remove attached photo"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Input */}
         <form
           onSubmit={handleSubmit}
           className="p-3 border-t border-slate-200 bg-white flex items-center gap-2"
         >
           <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.png,.jpg,.jpeg,.webp,image/*"
+            onChange={(e) => void handlePhotoSelected(e)}
+            className="sr-only"
+          />
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => fileInputRef.current?.click()}
+            title="Attach invoice photo or PDF"
+            aria-label="Attach invoice photo or PDF"
+            className="p-2.5 text-slate-600 hover:text-emerald-700 bg-slate-50 hover:bg-emerald-50 border border-slate-200 rounded-lg transition-colors shrink-0"
+          >
+            <ImagePlus className="w-4 h-4" aria-hidden="true" />
+          </button>
+
+          <input
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask a question about invoices, GST, or suppliers..."
+            placeholder={
+              attachedPhoto
+                ? 'Ask Gemini AI about this invoice photo...'
+                : 'Ask about invoices, GST, suppliers, or attach a photo...'
+            }
             aria-label="Ask a question about invoices"
             className="flex-1 px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 focus:bg-white transition-colors"
             disabled={loading}
           />
           <button
             type="submit"
-            disabled={loading || !input.trim()}
+            disabled={loading || (!input.trim() && !attachedPhoto)}
             className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <span>Send</span>
@@ -287,7 +408,8 @@ export function ChatPanel({
             Suggested prompts
           </h2>
           <p className="text-xs text-slate-500 mt-1 mb-4">
-            Click any prompt to query your current invoice records directly.
+            Click any prompt to query your invoice records, or attach an invoice photo using the
+            image icon to verify it directly in chat.
           </p>
           <div className="space-y-2">
             {STARTER_QUESTIONS.map((q) => (

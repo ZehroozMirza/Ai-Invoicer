@@ -6,6 +6,8 @@ import { StatusTag } from './StatusTag';
 
 interface AuditViewProps {
   invoices: InvoiceRecord[];
+  authenticated: boolean;
+  onRequireAuth: () => void;
   onOpenInvoice: (id: string) => void;
   onUpdated: (updated: InvoiceRecord) => void;
   onToast: (msg: string) => void;
@@ -13,6 +15,8 @@ interface AuditViewProps {
 
 export function AuditView({
   invoices,
+  authenticated,
+  onRequireAuth,
   onOpenInvoice,
   onUpdated,
   onToast,
@@ -21,6 +25,10 @@ export function AuditView({
   const flagged = invoices.filter((inv) => inv.audit?.status !== 'verified');
 
   async function markVerified(id: string) {
+    if (!authenticated) {
+      onRequireAuth();
+      return;
+    }
     setUpdatingId(id);
     try {
       const updated = await api.updateInvoice(id, { audit_status: 'verified' });

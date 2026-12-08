@@ -1,25 +1,46 @@
-import { useState, type DragEvent } from 'react';
-import { CheckCircle2, FileUp, AlertCircle, ArrowRight } from 'lucide-react';
+import { useEffect, useState, type DragEvent } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Camera,
+  CheckCircle2,
+  FileText,
+  FileUp,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { api, formatMoney } from '../api';
 import type { HealthStatus, InvoiceRecord } from '../types';
 
 interface UploadViewProps {
   health: HealthStatus | null;
+  authenticated: boolean;
+  onRequireAuth: () => void;
   onInvoicesAdded: () => Promise<void>;
   onOpenInvoice: (id: string) => void;
   onToast: (msg: string) => void;
 }
 
+interface QueuedFile {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+}
+
 export function UploadView({
   health,
+  authenticated,
+  onRequireAuth,
   onInvoicesAdded,
   onOpenInvoice,
   onToast,
 }: UploadViewProps) {
-  const [files, setFiles] = useState<File[]>([]);
-  const [engine, setEngine] = useState<'auto' | 'n8n' | 'gemini'>('auto');
+  const n8nEnabled = Boolean(health?.n8n_enabled);
+  const [queued, setQueued] = useState<QueuedFile[]>([]);
+  const [engine, setEngine] = useState<'auto' | 'n8n' | 'gemini'>('gemini');
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [results, setResults] = useState<
     Array<{
       name: string;
@@ -32,27 +53,76 @@ export function UploadView({
     }>
   >([]);
 
+  useEffect(() => {
+    return () => {
+      for (const item of queued) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, [queued]);
+
+  function addFiles(incoming: File[]) {
+    if (!incoming.length) return;
+    setUploadError(null);
+    const additions: QueuedFile[] = incoming.map((file, idx) => ({
+      id: `${file.name}-${file.size}-${Date.now()}-${idx}`,
+      file,
+      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
+    }));
+    setQueued((prev) => [...prev, ...additions]);
+  }
+
+  function removeQueued(id: string) {
+    setQueued((prev) => {
+      const target = prev.find((q) => q.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((q) => q.id !== id);
+    });
+  }
+
+  function clearQueued() {
+    for (const q of queued) {
+      if (q.previewUrl) URL.revokeObjectURL(q.previewUrl);
+    }
+    setQueued([]);
+  }
+
   function handleDrop(e: DragEvent<HTMLLabelElement>) {
     e.preventDefault();
     setDragging(false);
-    const dropped = Array.from(e.dataTransfer.files || []);
-    if (dropped.length) setFiles(dropped);
+    addFiles(Array.from(e.dataTransfer.files || []));
   }
 
   async function handleUpload() {
-    if (!files.length || uploading) return;
+    if (!queued.length || uploading) return;
+    if (!authenticated) {
+      onRequireAuth();
+      return;
+    }
     setUploading(true);
+    setUploadError(null);
     setResults([]);
     try {
-      const data = await api.uploadInvoices(files, engine);
+      const effectiveEngine = n8nEnabled ? engine : 'gemini';
+      const data = await api.uploadInvoices(
+        queued.map((q) => q.file),
+        effectiveEngine
+      );
       setResults(data.results || []);
       await onInvoicesAdded();
       const savedCount = (data.results || []).filter((r) => r.status === 'saved').length;
+      const failedCount = (data.results || []).filter((r) => r.status === 'failed').length;
       if (savedCount > 0) {
-        onToast(`${savedCount} invoice(s) extracted and added to inbox`);
+        clearQueued();
+        onToast(`${savedCount} invoice(s) extracted with Gemini AI and saved to inbox`);
+      } else if (failedCount > 0) {
+        const firstErr = data.results?.find((r) => r.error)?.error;
+        if (firstErr) setUploadError(firstErr);
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Upload failed');
+      const msg = err instanceof Error ? err.message : 'Upload failed';
+      setUploadError(msg);
+      onToast(msg);
     } finally {
       setUploading(false);
     }
@@ -62,51 +132,71 @@ export function UploadView({
     <div className="space-y-6 max-w-4xl">
       <div>
         <h1 className="font-display text-2xl font-bold tracking-tight text-slate-950">
-          Upload &amp; extract invoices
+          Upload &amp; scan invoices
         </h1>
         <p className="text-sm text-slate-500 mt-1">
-          Documents are validated byte-for-byte, extracted via n8n or Gemini AI, and saved directly
-          to your workspace inbox.
+          Snap a photo or upload invoice images and PDFs. Gemini AI extracts line items, checks tax
+          calculations, and flags duplicates automatically.
         </p>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-        {/* Engine Selector */}
+        {!authenticated && (
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            <span>Preview mode is active. Sign in to extract and save new invoice photos.</span>
+            <button
+              type="button"
+              onClick={onRequireAuth}
+              className="px-3 py-1.5 font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap"
+            >
+              Sign in
+            </button>
+          </div>
+        )}
+
+        {/* Active AI Engine Status */}
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
-          <div>
-            <p className="text-xs font-semibold text-slate-900">Extraction engine</p>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {health?.n8n_invoice_configured
-                ? 'n8n invoice webhook is configured; Auto routes through n8n first.'
-                : 'n8n invoice webhook is not configured; Auto uses built-in Gemini AI.'}
-            </p>
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="text-xs font-semibold text-slate-900">
+                Gemini AI Vision &amp; Document Extraction
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {health?.gemini_configured
+                  ? 'Active · Supports camera photos, scans, receipts, and PDF invoices.'
+                  : 'Gemini AI extraction ready once GEMINI_API_KEY is configured in Settings > Secrets.'}
+              </p>
+            </div>
           </div>
 
-          <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg text-xs">
-            {(
-              [
-                ['auto', 'Auto (n8n → Gemini)'],
-                ['gemini', 'Gemini AI'],
-                ['n8n', 'n8n Webhook'],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setEngine(key)}
-                className={`px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap ${
-                  engine === key
-                    ? 'bg-white text-slate-950 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          {n8nEnabled && (
+            <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg text-xs">
+              {(
+                [
+                  ['gemini', 'Gemini AI'],
+                  ['auto', 'Auto (n8n → Gemini)'],
+                  ['n8n', 'n8n Webhook'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setEngine(key)}
+                  className={`px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap ${
+                    engine === key
+                      ? 'bg-white text-slate-950 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* Dropzone */}
+        {/* Dropzone + Camera Photo Capture */}
         <label
           onDragOver={(e) => {
             e.preventDefault();
@@ -114,52 +204,135 @@ export function UploadView({
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={handleDrop}
-          className={`flex flex-col items-center justify-center border-2 border-dashed rounded-xl py-12 px-6 cursor-pointer transition-colors ${
+          className={`flex flex-col items-center justify-center border-2 border-dashed rounded-xl py-10 px-6 cursor-pointer transition-colors ${
             dragging
               ? 'border-emerald-500 bg-emerald-50/50'
               : 'border-slate-300 bg-slate-50/50 hover:border-emerald-500'
           }`}
         >
           <FileUp className="w-9 h-9 text-emerald-600 mb-3" aria-hidden="true" />
-          <span className="font-display text-base font-bold text-slate-900">
-            Drop PDF or invoice images here
+          <span className="font-display text-base font-bold text-slate-900 text-center">
+            Drop invoice photos or PDFs here
           </span>
-          <span className="text-xs text-slate-500 mt-1 mb-4">
-            Supports PDF, PNG, JPEG, WebP · Maximum {health?.max_upload_mb ?? 20} MB
+          <span className="text-xs text-slate-500 mt-1 mb-5 text-center">
+            Supports JPEG, PNG, WebP photos and PDF files · Max {health?.max_upload_mb ?? 20} MB
           </span>
           <input
             type="file"
             multiple
-            accept=".pdf,.png,.jpg,.jpeg,.webp,image/webp"
-            onChange={(e) => setFiles(Array.from(e.target.files || []))}
+            accept=".pdf,.png,.jpg,.jpeg,.webp,image/*"
+            onChange={(e) => {
+              addFiles(Array.from(e.target.files || []));
+              e.target.value = '';
+            }}
             className="sr-only"
           />
-          <span className="px-4 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg">
-            Browse files
-          </span>
+
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <span className="px-4 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg">
+              Choose Files
+            </span>
+            <label
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer transition-colors"
+            >
+              <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Take Invoice Photo</span>
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={(e) => {
+                  addFiles(Array.from(e.target.files || []));
+                  e.target.value = '';
+                }}
+                className="sr-only"
+              />
+            </label>
+          </div>
         </label>
 
-        {files.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
-            <div className="text-xs text-slate-700">
-              <strong className="font-semibold">{files.length} file(s) selected:</strong>{' '}
-              {files.map((f) => f.name).join(', ')}
-            </div>
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => void handleUpload()}
-              className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-            >
-              {uploading ? 'Extracting & Auditing…' : 'Analyse & Save Invoices'}
-            </button>
+        {uploadError && (
+          <div className="flex items-start gap-2.5 p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{uploadError}</span>
           </div>
         )}
 
+        {/* Photo / File Queue with Live Thumbnails */}
+        {queued.length > 0 && (
+          <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-xl p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-700">
+                <strong className="font-semibold">{queued.length} document(s) ready</strong>
+                <span className="text-slate-500"> · Click Analyse to extract with Gemini AI</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={clearQueued}
+                  className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
+                >
+                  Clear all
+                </button>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void handleUpload()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{uploading ? 'Scanning with Gemini AI…' : 'Analyse & Save Invoices'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {queued.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center gap-3 p-2.5 bg-white border border-slate-200 rounded-lg"
+                >
+                  {item.previewUrl ? (
+                    <img
+                      src={item.previewUrl}
+                      alt={item.file.name}
+                      className="w-12 h-12 rounded-md object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-md bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+                      <FileText className="w-5 h-5 text-slate-500" aria-hidden="true" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-slate-900 truncate">
+                      {item.file.name}
+                    </p>
+                    <p className="text-[11px] text-slate-500 font-mono">
+                      {(item.file.size / 1024).toFixed(0)} KB
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => removeQueued(item.id)}
+                    aria-label={`Remove ${item.file.name}`}
+                    className="p-1.5 text-slate-400 hover:text-rose-600 rounded"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Extraction Results */}
         {results.length > 0 && (
           <div className="space-y-3 pt-2">
             <h2 className="font-display text-sm font-bold text-slate-900">
-              Processing results
+              Extraction results
             </h2>
             {results.map((r, idx) => (
               <div
@@ -179,7 +352,7 @@ export function UploadView({
                     )}
                     <span>{r.name}</span>
                     {r.engine && (
-                      <span className="text-slate-500 font-normal">· via {r.engine}</span>
+                      <span className="text-slate-500 font-normal">· via Gemini AI</span>
                     )}
                   </div>
 
