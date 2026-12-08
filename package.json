@@ -5,18 +5,28 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "tsc",
-    "start": "node dist/server.js",
+    "build": "vite build && tsc -p tsconfig.server.json",
+    "start": "NODE_ENV=production node dist/server/server.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@google/genai": "^3.8.0",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/express": "^5.0.6",
     "@types/multer": "^2.3.0",
     "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
+    "lucide-react": "^1.89.0",
     "multer": "^2.5.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
   }
 }

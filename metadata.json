@@ -1,5 +1,8 @@
 {
   "name": "AuditGuard AI",
   "description": "AuditGuard AI invoice intelligence",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

@@ -130,6 +130,25 @@ function moneyValue(v: unknown, currency: string): number | null {
   return parsed;
 }
 
+function coerceNumericAmounts(v: unknown, currency: string, depth: number): unknown {
+  if (depth > 20) return v;
+  if (isPlainObject(v)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(v)) {
+      if (AMOUNT_FIELDS.has(k) && val != null && typeof val === 'string') {
+        out[k] = moneyValue(val, currency);
+      } else {
+        out[k] = coerceNumericAmounts(val, currency, depth + 1);
+      }
+    }
+    return out;
+  }
+  if (Array.isArray(v)) {
+    return v.map((item) => coerceNumericAmounts(item, currency, depth + 1));
+  }
+  return v;
+}
+
 export function normalizeEnvelope(
   body: unknown,
   requestId: string
@@ -137,15 +156,36 @@ export function normalizeEnvelope(
   if (!isPlainObject(body)) {
     throw new Error('Invalid workflow response');
   }
-  if (body.success !== true || body.request_id !== requestId || !requestId) {
-    throw new Error('Workflow failed or request ID mismatch');
+  if (!requestId) {
+    throw new Error('Missing request ID');
   }
+  if (body.success === false) {
+    throw new Error('Workflow reported failure');
+  }
+  if (body.request_id !== undefined && body.request_id !== requestId) {
+    throw new Error('Workflow request ID mismatch');
+  }
+
   const inv = body.invoice;
   if (!isPlainObject(inv)) {
     throw new Error('Missing invoice');
   }
+
   if ('supplier' in inv) {
-    return body;
+    const currency = typeof inv.currency === 'string' && CURRENCY_RE.test(inv.currency)
+      ? inv.currency
+      : 'INR';
+    const coercedInvoice = coerceNumericAmounts(inv, currency, 0) as Record<string, unknown>;
+    const coercedAudit = isPlainObject(body.audit)
+      ? (coerceNumericAmounts(body.audit, currency, 0) as Record<string, unknown>)
+      : body.audit;
+    return {
+      ...body,
+      success: true,
+      request_id: requestId,
+      invoice: coercedInvoice,
+      audit: coercedAudit,
+    };
   }
 
   const vendor = inv.vendor_name;
@@ -193,10 +233,11 @@ export function normalizeEnvelope(
         throw new Error('Invalid item price');
       }
       if (p.quantity != null) {
-        if (typeof p.quantity !== 'number' || !Number.isFinite(p.quantity)) {
+        const qtyNum = typeof p.quantity === 'string' ? Number(p.quantity) : p.quantity;
+        if (typeof qtyNum !== 'number' || !Number.isFinite(qtyNum)) {
           throw new Error('Invalid quantity');
         }
-        item.quantity = p.quantity;
+        item.quantity = qtyNum;
       }
       item.unit_price = moneyValue(p.unit_price_excl_vat, currency);
       item.unit_price_incl_tax = moneyValue(p.unit_price_incl_vat, currency);

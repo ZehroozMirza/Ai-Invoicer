@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "outDir": "dist/server",
+    "rootDir": ".",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true
+  },
+  "include": [
+    "server.ts",
+    "src/ai/**/*",
+    "src/demo/**/*",
+    "src/integrations/**/*",
+    "src/invoices/**/*",
+    "src/validation/**/*"
+  ],
+  "exclude": ["node_modules", "dist", "src/client"]
+}
