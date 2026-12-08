@@ -426,7 +426,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
 
   res.json({
     backend: 'ok',
-    database: demoMode ? 'in-memory workspace' : 'connected',
+    database: isVercel ? 'stateless /tmp + browser sync' : 'local json workspace',
     n8n: n8nEnabled
       ? configuredCount > 0
         ? `${configuredCount} workflow(s) configured`
@@ -440,6 +440,27 @@ app.get('/api/health', (_req: Request, res: Response) => {
     n8n_chat_configured: n8nEnabled && Boolean((process.env.N8N_CHAT_WEBHOOK || '').trim()),
     n8n_email_configured: n8nEnabled && Boolean((process.env.N8N_EMAIL_FETCH_WEBHOOK || '').trim()),
     max_upload_mb: maxUploadMb,
+    env_configured: {
+      gemini_api_key: geminiReady,
+      mongodb_uri: Boolean((process.env.MONGODB_URI || '').trim()),
+      mongodb_database: Boolean((process.env.MONGODB_DATABASE || '').trim()),
+      demo_mode_set: Boolean((process.env.DEMO_MODE || '').trim()),
+      n8n_enabled: n8nEnabled,
+      n8n_base_url: Boolean((process.env.N8N_BASE_URL || '').trim()),
+      n8n_api_key: Boolean((process.env.N8N_API_KEY || '').trim()),
+      n8n_webhook_secret: Boolean((process.env.N8N_WEBHOOK_SECRET || '').trim()),
+      n8n_health_webhook: Boolean((process.env.N8N_HEALTH_WEBHOOK || '').trim()),
+      n8n_invoice_webhook: Boolean((process.env.N8N_INVOICE_ANALYSIS_WEBHOOK || '').trim()),
+      n8n_bulk_webhook: Boolean((process.env.N8N_BULK_ANALYSIS_WEBHOOK || '').trim()),
+      n8n_email_webhook: Boolean((process.env.N8N_EMAIL_FETCH_WEBHOOK || '').trim()),
+      n8n_chat_webhook: Boolean((process.env.N8N_CHAT_WEBHOOK || '').trim()),
+      n8n_report_webhook: Boolean((process.env.N8N_REPORT_WEBHOOK || '').trim()),
+      n8n_supplier_webhook: Boolean((process.env.N8N_SUPPLIER_ANALYSIS_WEBHOOK || '').trim()),
+      workspace_user: Boolean((process.env.WORKSPACE_USER || process.env.WORKSPACE_USERNAME || '').trim()),
+      workspace_password: isEnvPasswordConfigured(),
+      workspace_id: Boolean((process.env.WORKSPACE_ID || '').trim()),
+      session_secret: Boolean((process.env.SESSION_SECRET || '').trim()),
+    },
   });
 });
 
@@ -1301,15 +1322,10 @@ app.use('/api', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'Endpoint not found' });
 });
 
-// Serve generated image assets cleanly from /src/assets/images
-app.use(
-  '/src/assets/images',
-  express.static(path.resolve(process.cwd(), 'src/assets/images'))
-);
-
 async function startServer(): Promise<void> {
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
+  if (!isVercel && process.env.NODE_ENV !== 'production') {
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = await import(vitePkg);
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',

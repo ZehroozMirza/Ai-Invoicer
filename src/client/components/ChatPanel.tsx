@@ -32,6 +32,45 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+async function compressChatImageIfNeeded(file: File): Promise<File> {
+  if (!file.type.startsWith('image/') || file.size <= 2.4 * 1024 * 1024) {
+    return file;
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      const url = URL.createObjectURL(file);
+      el.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(el);
+      };
+      el.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('Image decode failed'));
+      };
+      el.src = url;
+    });
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+    ctx.drawImage(img, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.84)
+    );
+    if (!blob || blob.size >= file.size) return file;
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'invoice';
+    return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return file;
+  }
+}
+
 export function ChatPanel({
   messages,
   setMessages,
@@ -65,8 +104,9 @@ export function ChatPanel({
     if (!file) return;
     setError(null);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setAttachedPhoto({ name: file.name, dataUrl });
+      const prepared = await compressChatImageIfNeeded(file);
+      const dataUrl = await readFileAsDataUrl(prepared);
+      setAttachedPhoto({ name: prepared.name, dataUrl });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not attach image');
     }
